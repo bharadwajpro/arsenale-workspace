@@ -1,0 +1,19 @@
+{
+  "name": "arsenale-workspace",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "workspaces": [
+    "apps/*",
+    "vendor/arsenale/packages/*"
+  ],
+  "scripts": {
+    "start": "bun apps/workspace/src/main.ts",
+    "dev": "bun --hot apps/workspace/src/main.ts",
+    "agents": "bun apps/agents/src/main.ts",
+    "test": "bun test apps",
+    "typecheck": "bun run --filter './apps/*' typecheck"
+  },
+  "overrides": {
+    "zod": "3.25.76"
+  }
+}

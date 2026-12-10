@@ -1,0 +1,4 @@
+[submodule "vendor/arsenale"]
+	path = vendor/arsenale
+	url = https://github.com/bharadwajpro/arsenale.git
+	ignore = dirty
