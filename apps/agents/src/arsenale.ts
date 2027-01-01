@@ -3,7 +3,7 @@
  * to the workspace, so they work against any Arsenale server, not just this one.
  */
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Agent, Artifact, ArtifactContent, Proposal, Review } from "@arsenale/spec";
 
 export type ArtifactInput = {
@@ -17,21 +17,35 @@ export type ArtifactInput = {
   metadata?: Record<string, unknown>;
 };
 
+/** The workspace didn't accept the token. */
+export class TokenRefused extends Error {
+  constructor(url: string) {
+    super(`${url} refused the agent token. It may have been revoked: create an agent token in the workspace under Settings and set ARSENALE_TOKEN, or delete the server's agent-token file and restart the server`);
+  }
+}
+
 export class Arsenale {
   private client?: Client;
-  constructor(private url: string) {}
+  constructor(
+    private url: string,
+    private token?: string,
+  ) {}
 
   private async connect() {
     if (this.client) return this.client;
-    const client = new Client({ name: "arsenale-workspace-agents", version: "0.1.0" });
-    await client.connect(new StreamableHTTPClientTransport(new URL(this.url)));
+    const client = new Client({ name: "arsenale-workspace-agents", version: "0.2.0" });
+    const headers = this.token ? { authorization: `Bearer ${this.token}` } : undefined;
+    await client.connect(new StreamableHTTPClientTransport(new URL(this.url), { requestInit: { headers } }));
     this.client = client;
     return client;
   }
 
   async call<T>(tool: string, args: Record<string, unknown> = {}): Promise<T> {
-    const client = await this.connect();
-    const res = await client.callTool({ name: tool, arguments: args });
+    const res = await this.connect()
+      .then((client) => client.callTool({ name: tool, arguments: args }))
+      .catch((e) => {
+        throw e instanceof StreamableHTTPError && e.code === 401 ? new TokenRefused(this.url) : e;
+      });
     if (res.isError) {
       const text = (res.content as { type: string; text?: string }[]).map((c) => c.text ?? "").join("\n");
       throw new Error(`${tool}: ${text}`);

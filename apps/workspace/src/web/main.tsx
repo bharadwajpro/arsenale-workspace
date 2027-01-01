@@ -1,9 +1,14 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
-import type { Actor, Agent, Artifact, Event, Person, Persona, Proposal, QueueItem, Review } from "@arsenale/spec";
-import { api, ApiError, getActing, refresh, setActing, useData, useTick } from "./api";
+import type { Artifact, Event, Person, Proposal, QueueItem, Review } from "@arsenale/spec";
+import { api, reloadAuth, useAuth, useData, useLive } from "./api";
+import { DelegatesPage } from "./delegates";
+import { EditPerson, NewPerson, PeoplePage } from "./people";
+import { SettingsPage } from "./settings";
+import { JoinPage, SetupPage, SignInPage } from "./sign-in";
+import { ago, Badge, Chip, Empty, fullDate, go, kindLabel, Loading, Tabs, useAction, useNames, useRoute, type Names, type Workspace } from "./ui";
 
 // Links in agent-written markdown open in a new tab, without access to this page.
 DOMPurify.addHook("afterSanitizeAttributes", (node) => {
@@ -15,74 +20,9 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
 
 // ── Types the API returns ──────────────────────────────────────────────────
 
-type Workspace = { people: Person[]; personas: Persona[]; agents: Agent[]; models: string[] };
 type ProposalRow = Proposal & { artifactCounts: { total: number; inReview: number } };
 type ArtifactRow = Artifact & { proposalTitle: string };
 type QueueEntry = QueueItem & { artifact: Artifact; proposal: { id: string; kind: string; title: string } };
-
-// ── Routing (hash based, so the server only serves one page) ────────────────
-
-function useRoute() {
-  const [hash, setHash] = useState(location.hash);
-  useEffect(() => {
-    const on = () => setHash(location.hash);
-    addEventListener("hashchange", on);
-    return () => removeEventListener("hashchange", on);
-  }, []);
-  return hash.replace(/^#/, "") || "/";
-}
-const go = (path: string) => (location.hash = path);
-
-// ── Formatting ─────────────────────────────────────────────────────────────
-
-function ago(iso: string) {
-  const s = (Date.now() - new Date(iso).getTime()) / 1000;
-  const fut = s < 0;
-  const a = Math.abs(s);
-  const v = a < 60 ? "just now" : a < 3600 ? `${Math.round(a / 60)}m` : a < 86400 ? `${Math.round(a / 3600)}h` : `${Math.round(a / 86400)}d`;
-  if (v === "just now") return v;
-  return fut ? `in ${v}` : `${v} ago`;
-}
-const fullDate = (iso: string) => new Date(iso).toLocaleString();
-
-const KIND_LABEL: Record<string, string> = { research: "Research", improvement: "Improvement", new_project: "New project" };
-const kindLabel = (k: string) => KIND_LABEL[k] ?? k.replace(/[_-]/g, " ").replace(/^./, (c) => c.toUpperCase());
-
-const STATUS_LABEL: Record<string, string> = {
-  draft: "Draft",
-  open: "Open",
-  in_progress: "In progress",
-  completed: "Completed",
-  withdrawn: "Withdrawn",
-  in_review: "In review",
-  approved: "Approved",
-  rejected: "Rejected",
-  superseded: "Superseded",
-};
-
-function useNames(ws?: Workspace) {
-  return useMemo(() => {
-    const people = new Map(ws?.people.map((p) => [p.id, p.name]));
-    const agents = new Map(ws?.agents.map((a) => [a.id, a.name]));
-    const personas = new Map(ws?.personas.map((p) => [p.id, p.name]));
-    const actor = (a?: Actor) => {
-      if (!a) return "—";
-      if (a.type === "system") return "Arsenale";
-      if (a.type === "agent") return agents.get(a.id) ?? a.id;
-      if (a.type === "delegate") return `${people.get(a.personId) ?? a.personId}'s delegate`;
-      return people.get(a.id) ?? a.id;
-    };
-    const group = (key: string) => {
-      const [type, id] = key.split(":");
-      if (type === "proposer") return "The proposer";
-      if (type === "persona") return personas.get(id!) ?? id!;
-      if (type === "agent") return agents.get(id!) ?? id!;
-      if (type === "escalation") return `Escalated to ${personas.get(id!) ?? id}`;
-      return key;
-    };
-    return { people, agents, personas, actor, group };
-  }, [ws]);
-}
 
 // ── Small components ───────────────────────────────────────────────────────
 
@@ -91,61 +31,7 @@ function Markdown({ text }: { text: string }) {
   return <div className="prose" dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
-function Badge({ status }: { status: string }) {
-  return <span className={`badge badge-${status}`}>{STATUS_LABEL[status] ?? status}</span>;
-}
-
-function Chip({ children, tone }: { children: ReactNode; tone?: string }) {
-  return <span className={`chip ${tone ? `chip-${tone}` : ""}`}>{children}</span>;
-}
-
-function Empty({ title, children }: { title: string; children?: ReactNode }) {
-  return (
-    <div className="empty">
-      <p className="empty-title">{title}</p>
-      {children && <p className="muted">{children}</p>}
-    </div>
-  );
-}
-
-function Loading({ error }: { error?: Error }) {
-  if (error) return <div className="error">{error.message}</div>;
-  return <div className="muted pad">Loading…</div>;
-}
-
-function Tabs<T extends string>({ value, options, onChange }: { value: T; options: [T, string][]; onChange: (v: T) => void }) {
-  return (
-    <div className="tabs" role="tablist">
-      {options.map(([v, label]) => (
-        <button key={v} role="tab" aria-selected={v === value} className={v === value ? "tab active" : "tab"} onClick={() => onChange(v)}>
-          {label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-function useAction() {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
-  const run = async (fn: () => Promise<unknown>) => {
-    setBusy(true);
-    setError(undefined);
-    try {
-      await fn();
-      refresh();
-      return true;
-    } catch (e) {
-      setError(e instanceof ApiError || e instanceof Error ? e.message : String(e));
-      return false;
-    } finally {
-      setBusy(false);
-    }
-  };
-  return { busy, error, run };
-}
-
-function Activity({ events: all, names }: { events: Event[]; names: ReturnType<typeof useNames> }) {
+function Activity({ events: all, names }: { events: Event[]; names: Names }) {
   // A person's review that decides the artifact is logged twice (the review, then the outcome): show it once.
   const events = all.filter((e, i) => {
     if (e.type !== "artifact.approved" && e.type !== "artifact.rejected") return true;
@@ -203,43 +89,52 @@ function describeEvent(e: Event) {
 
 // ── Layout ─────────────────────────────────────────────────────────────────
 
+/** Who is looking decides what there is: joining by link, setup, signing in, or the workspace. */
 function App() {
   const route = useRoute();
-  const ws = useData<Workspace>("/api/workspace");
-  const tick = useTick();
-  const acting = getActing();
-  const me = ws.data?.people.find((p) => p.id === acting);
-  const queue = useData<{ items: QueueEntry[] }>(me ? "/api/queue" : null);
-  const names = useNames(ws.data);
+  const auth = useAuth();
+  const join = /^\/join\/([^/]+)$/.exec(route);
+  if (join) return <JoinPage key={join[1]} code={join[1]!} />;
+  if (!auth.data) return <Loading error={auth.error} />;
+  if (auth.data.state === "setup") return <SetupPage people={auth.data.people} personas={auth.data.personas} />;
+  if (auth.data.state === "signed_out") return <SignInPage />;
+  return <Shell key={auth.data.person.id} route={route} signedIn={auth.data.person} />;
+}
 
-  // Pick someone to act as on first visit.
-  useEffect(() => {
-    if (!ws.data) return;
-    if (!ws.data.people.length) {
-      if (route !== "/people/new") go("/people/new");
-    } else if (!me) setActing(ws.data.people[0]!.id);
-  }, [ws.data, me, route, tick]);
+function Shell({ route, signedIn }: { route: string; signedIn: Person }) {
+  useLive();
+  const ws = useData<Workspace>("/api/workspace");
+  const queue = useData<{ items: QueueEntry[] }>("/api/queue");
+  const names = useNames(ws.data);
+  const signOut = useAction();
 
   if (!ws.data) return <Loading error={ws.error} />;
+  const me = ws.data.people.find((p) => p.id === signedIn.id) ?? signedIn;
 
   const waiting = queue.data?.items.filter((i) => i.state === "awaiting_human" || i.state === "delegate_pending").length ?? 0;
-  const nav: [string, string, ReactNode?][] = [
-    ["/", "Waiting on you", waiting ? <span className="count">{waiting}</span> : null],
+  const nav: [string, string, number?][] = [
+    ["/", "Waiting on you", waiting],
     ["/proposals", "Proposals"],
     ["/artifacts", "Artifacts"],
+    ["/delegates", "Your delegates"],
+    ["/people", "People"],
+    ["/settings", "Settings"],
   ];
   const active = (p: string) => (p === "/" ? route === "/" : route.startsWith(p) && route !== "/proposals/new");
 
-  let page: ReactNode;
+  let page;
   let m: RegExpExecArray | null;
-  if (route === "/people/new") page = <NewPerson ws={ws.data} />;
-  else if (!me) page = <Loading />;
-  else if (route === "/") page = <QueuePage names={names} />;
+  if (route === "/") page = <QueuePage names={names} />;
   else if (route === "/proposals/new") page = <NewProposal />;
   else if (route === "/proposals") page = <ProposalsPage names={names} me={me} />;
   else if ((m = /^\/proposals\/([^/]+)$/.exec(route))) page = <ProposalPage id={m[1]!} names={names} me={me} />;
   else if (route === "/artifacts") page = <ArtifactsPage names={names} />;
   else if ((m = /^\/artifacts\/([^/]+)$/.exec(route))) page = <ArtifactPage id={m[1]!} names={names} me={me} />;
+  else if (route === "/delegates") page = <DelegatesPage hasModel={ws.data.models.length > 0} />;
+  else if (route === "/people") page = <PeoplePage names={names} me={me} />;
+  else if (route === "/people/new") page = <NewPerson personas={ws.data.personas} />;
+  else if ((m = /^\/people\/([^/]+)$/.exec(route))) page = <EditPerson key={m[1]} id={m[1]!} personas={ws.data.personas} />;
+  else if (route === "/settings") page = <SettingsPage />;
   else page = <Empty title="Page not found" />;
 
   return (
@@ -256,30 +151,28 @@ function App() {
           New proposal
         </a>
         <nav>
-          {nav.map(([p, label, extra]) => (
-            <a key={p} href={`#${p}`} className={active(p) ? "nav-item active" : "nav-item"}>
+          {nav.map(([p, label, count]) => (
+            <a key={p} href={`#${p}`} className={active(p) ? "nav-item active" : "nav-item"} aria-current={active(p) ? "page" : undefined}>
               {label}
-              {extra}
+              {!!count && <span className="count">{count}</span>}
             </a>
           ))}
         </nav>
         <div className="sidebar-foot">
-          {ws.data.people.length > 0 && (
-            <label className="acting">
-              <span className="muted">Acting as</span>
-              <select value={acting ?? ""} onChange={(e) => setActing(e.target.value)}>
-                {ws.data.people.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {me && <div className="muted small">{me.roles.map((r) => names.personas.get(r.personaId) ?? r.personaId).join(" · ")}</div>}
-          <a className="small" href="#/people/new">
-            Add a person
-          </a>
+          <div>
+            <strong>{me.name}</strong>
+            <div className="muted small">{me.roles.map((r) => names.personas.get(r.personaId) ?? r.personaId).join(" · ")}</div>
+          </div>
+          <button
+            className="link small"
+            disabled={signOut.busy}
+            onClick={async () => {
+              if (await signOut.run(() => api("POST", "/api/auth/sign-out"))) await reloadAuth();
+            }}
+          >
+            Sign out
+          </button>
+          {signOut.error && <div className="error">{signOut.error}</div>}
           <div className="muted small">
             {ws.data.agents.length ? `${ws.data.agents.length} agent${ws.data.agents.length > 1 ? "s" : ""} connected` : "No agents yet"}
           </div>
@@ -292,7 +185,7 @@ function App() {
 
 // ── Waiting on you ─────────────────────────────────────────────────────────
 
-function QueuePage({ names }: { names: ReturnType<typeof useNames> }) {
+function QueuePage({ names }: { names: Names }) {
   const [include, setInclude] = useState<"open" | "all">("open");
   const q = useData<{ orderedBy: string; items: QueueEntry[] }>(`/api/queue?include=${include}`);
   return (
@@ -357,7 +250,7 @@ function QueuePage({ names }: { names: ReturnType<typeof useNames> }) {
 
 // ── Proposals ──────────────────────────────────────────────────────────────
 
-function ProposalsPage({ names, me }: { names: ReturnType<typeof useNames>; me: Person }) {
+function ProposalsPage({ names, me }: { names: Names; me: Person }) {
   const [tab, setTab] = useState<"active" | "mine" | "completed" | "all">("active");
   const list = useData<ProposalRow[]>(tab === "mine" ? `/api/proposals?proposedBy=${me.id}` : tab === "completed" ? "/api/proposals?status=completed" : "/api/proposals");
   const rows = (list.data ?? []).filter((p) => (tab === "active" ? ["draft", "open", "in_progress"].includes(p.status) : true));
@@ -499,7 +392,7 @@ function NewProposal() {
   );
 }
 
-function ProposalPage({ id, names, me }: { id: string; names: ReturnType<typeof useNames>; me: Person }) {
+function ProposalPage({ id, names, me }: { id: string; names: Names; me: Person }) {
   const d = useData<{ proposal: Proposal; artifacts: Artifact[]; activity: Event[] }>(`/api/proposals/${id}`);
   const { busy, error, run } = useAction();
   if (!d.data) return <Loading error={d.error} />;
@@ -624,7 +517,7 @@ function ProposalPage({ id, names, me }: { id: string; names: ReturnType<typeof 
 
 // ── Artifacts ──────────────────────────────────────────────────────────────
 
-function ArtifactsPage({ names }: { names: ReturnType<typeof useNames> }) {
+function ArtifactsPage({ names }: { names: Names }) {
   const [tab, setTab] = useState<"in_review" | "approved" | "rejected" | "all">("in_review");
   const list = useData<ArtifactRow[]>(tab === "all" ? "/api/artifacts" : `/api/artifacts?status=${tab}`);
   return (
@@ -689,7 +582,7 @@ function ArtifactContent({ a }: { a: Artifact }) {
   );
 }
 
-function ArtifactPage({ id, names, me }: { id: string; names: ReturnType<typeof useNames>; me: Person }) {
+function ArtifactPage({ id, names, me }: { id: string; names: Names; me: Person }) {
   const d = useData<{ artifact: Artifact; proposal: Proposal; reviews: Review[]; revisions: Artifact[]; activity: Event[] }>(`/api/artifacts/${id}`);
   const [comment, setComment] = useState("");
   const { busy, error, run } = useAction();
@@ -856,81 +749,5 @@ function ArtifactPage({ id, names, me }: { id: string; names: ReturnType<typeof 
 
 const modeText = (mode: string, quorum?: number) =>
   ({ single: "The first verdict decides", any: "Any one approval", all: "Every group approves", quorum: `${quorum ?? 1} approvals`, sequential: "Each group in order" })[mode] ?? mode;
-
-// ── People ─────────────────────────────────────────────────────────────────
-
-function NewPerson({ ws }: { ws: Workspace }) {
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [personas, setPersonas] = useState<string[]>([]);
-  const { busy, error, run } = useAction();
-  const first = !ws.people.length;
-
-  const submit = async () => {
-    let id = "";
-    const ok = await run(async () => {
-      const p = await api<Person>("POST", "/api/people", { name: name.trim(), email: email.trim(), personaIds: personas });
-      id = p.id;
-    });
-    if (ok) {
-      setActing(id);
-      go("/");
-    }
-  };
-
-  return (
-    <div className="page narrow">
-      <header className="page-head">
-        <div>
-          <h1>{first ? "Welcome to Arsenale Workspace" : "Add a person"}</h1>
-          <p className="muted">
-            {first
-              ? "People propose work and decide on what agents bring back. Start by adding yourself."
-              : "Their roles decide which artifacts review policies route to them."}
-          </p>
-        </div>
-      </header>
-      <form
-        className="card form"
-        onSubmit={(e) => {
-          e.preventDefault();
-          submit();
-        }}
-      >
-        <label>
-          Name
-          <input required value={name} onChange={(e) => setName(e.target.value)} autoFocus />
-        </label>
-        <label>
-          Email <span className="muted small">optional</span>
-          <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
-        </label>
-        <fieldset>
-          <legend>Roles</legend>
-          {ws.personas.map((p) => (
-            <label key={p.id} className="check">
-              <input type="checkbox" checked={personas.includes(p.id)} onChange={(e) => setPersonas((s) => (e.target.checked ? [...s, p.id] : s.filter((x) => x !== p.id)))} />
-              <span>
-                <strong>{p.name}</strong>
-                <span className="muted small"> {p.description}</span>
-              </span>
-            </label>
-          ))}
-        </fieldset>
-        {error && <div className="error">{error}</div>}
-        <div className="actions">
-          {!first && (
-            <a className="btn" href="#/">
-              Cancel
-            </a>
-          )}
-          <button type="submit" className="btn btn-primary" disabled={busy || !name.trim() || !personas.length}>
-            {first ? "Get started" : "Add person"}
-          </button>
-        </div>
-      </form>
-    </div>
-  );
-}
 
 createRoot(document.getElementById("root")!).render(<App />);

@@ -7,7 +7,7 @@
     },
     "apps/agents": {
       "name": "@arsenale-workspace/agents",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "dependencies": {
         "@anthropic-ai/sdk": "^1.18.0",
         "@arsenale/spec": "workspace:*",
@@ -21,7 +21,7 @@
     },
     "apps/workspace": {
       "name": "@arsenale-workspace/workspace",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "dependencies": {
         "@arsenale/server": "workspace:*",
         "@arsenale/spec": "workspace:*",

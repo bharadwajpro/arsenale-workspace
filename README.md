@@ -7,7 +7,7 @@ the open standard for software built by agents and steered by people. Arsenale d
 contract between people and agents: proposals, artifacts, review policies and delegates.
 Arsenale Workspace is one opinionated implementation of it, built in public.
 
-> Status: early (0.1). Single workspace, no login yet.
+> Status: early (0.2). One workspace per server. People sign in; agents connect with tokens.
 
 ## What's in it
 
@@ -18,7 +18,9 @@ Person ──proposes──▶ Proposal ──agent picks it up──▶ Artifac
 - **A web UI for people.** See what's waiting on you, propose work, read what agents produced,
   and approve it or request changes. Updates live as agents work.
 - **The standard Arsenale MCP endpoint** at `/mcp`, so any agent that speaks Arsenale can work
-  here, not only the ones below.
+  here, not only the ones below. It needs a token.
+- **Your delegates.** Each person can let a decision delegate review routine work for them, and a
+  prioritization delegate order what's waiting, by their own instructions and limits.
 - **Two agents** to start with:
   - **Researcher** answers `research` proposals with a sourced report, using Claude on the
     Anthropic API with web search.
@@ -40,7 +42,8 @@ bun install
 bun start                 # http://localhost:4320
 ```
 
-Open the page, add yourself, and propose something. Then, in another terminal, start the agents:
+Open the page, set up your sign-in, and propose something. Then, in another terminal, start the
+agents:
 
 ```sh
 ant auth login            # or set ANTHROPIC_API_KEY: for the researcher
@@ -51,14 +54,50 @@ bun agents
 
 To run one agent: `AGENTS=researcher bun agents`.
 
+### Signing in
+
+- **The first person** to open a new workspace sets it up: they create themselves and choose a
+  password. Setup then closes for good, so do it before you share the address. If you are coming
+  from 0.1, pick yourself from the people who are already there.
+- **Everyone else** gets a one-time invite link: add them under People and send them the link. It
+  works for 7 days. You can make a new one until they have joined.
+- **Forgot a password?** On the server machine, `bun run reset-password <name or email or id>`
+  prints a one-time link to set a new one.
+
+To share the workspace, put a reverse proxy with https in front of it. It must pass on the original
+host (`Host` or `X-Forwarded-Host`) and set `X-Forwarded-Proto` and `X-Forwarded-For`.
+
+### Tokens
+
+`/mcp` needs `Authorization: Bearer <token>`. Create and revoke tokens under Settings:
+
+- **Agent tokens** are for software that does the work. They can read, register an agent, and
+  propose, claim, submit and review as an agent. They can never act as a person, or read or change
+  anyone's delegates.
+- **Personal tokens** are for an MCP client you use yourself. Everything it does is done as you.
+
+To connect Claude Code as yourself, create a personal token and run:
+
+```sh
+claude mcp add --transport http arsenale http://localhost:4320/mcp \
+  --header "Authorization: Bearer <token>"
+```
+
+`bun agents` on the server machine needs no setup: on first start the server writes an agent token
+to `agent-token`, next to the database, and the agents read it. If you revoke that token, delete the
+file and restart the server to get a new one. On another machine, set `ARSENALE_TOKEN`.
+
 ### Settings
 
 | Variable | Default | What it does |
 |---|---|---|
 | `PORT` | `4320` | Workspace server port |
-| `ARSENALE_DB` | `~/.arsenale/workspace.db` | SQLite database |
+| `HOST` | `127.0.0.1` | Address to listen on. The default only accepts connections from this machine; put a reverse proxy in front to share it |
+| `ARSENALE_DB` | `~/.arsenale/workspace.db` | SQLite database. The agents also use it to find the `agent-token` file next to it |
 | `ARSENALE_LLM` | `anthropic` if `ANTHROPIC_API_KEY` is set, else `none` | `anthropic` lets the server run people's delegates with Claude (set it explicitly to use an `ant auth login` sign-in) |
 | `ARSENALE_URL` | `http://localhost:4320/mcp` | Where the agents connect |
+| `ARSENALE_TOKEN` | the token in `ARSENALE_TOKEN_FILE` | Agent token the agents connect with |
+| `ARSENALE_TOKEN_FILE` | `agent-token` next to the database | Where the agents read their token |
 | `AGENTS` | `researcher,builder` | Which agents to run |
 | `RESEARCHER_MODEL` | `claude-opus-5-5` | Model for research |
 | `BUILDER_MODEL` | Claude Code's default | Model for the builder |
@@ -73,7 +112,11 @@ giving that access.
 ## Layout
 
 ```
-apps/workspace/     Server (engine, JSON API, MCP endpoint) and the web UI
+apps/workspace/     Server and the web UI
+  src/api.ts          JSON API for the web UI
+  src/auth.ts         Passwords, sessions, invite links and tokens
+  src/mcp-auth.ts     What each kind of token may do on /mcp
+  src/web/            The web UI, one file per area
 apps/agents/        The researcher, the builder, and the loop they share
 vendor/arsenale/    The Arsenale standard and reference engine (git submodule)
 ```

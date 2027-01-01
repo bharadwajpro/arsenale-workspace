@@ -69,6 +69,10 @@ h1 {
   letter-spacing: -0.01em;
   text-wrap: balance;
 }
+h2 {
+  font-size: 1.15rem;
+  margin: 0;
+}
 h3 {
   font-size: 0.8rem;
   text-transform: uppercase;
@@ -169,11 +173,8 @@ nav {
   flex-direction: column;
   gap: 0.4rem;
 }
-.acting {
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
-  font-size: 0.8rem;
+.sidebar-foot .link {
+  align-self: flex-start;
 }
 
 .main {
@@ -248,6 +249,20 @@ nav {
 .btn-danger {
   color: var(--bad);
 }
+.link {
+  font: inherit;
+  color: var(--accent);
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+.link.small {
+  font-size: 0.82rem;
+}
+.link:hover {
+  text-decoration: underline;
+}
 .btn-block {
   width: 100%;
 }
@@ -268,7 +283,8 @@ select {
 input:focus,
 textarea:focus,
 select:focus,
-.btn:focus-visible {
+.btn:focus-visible,
+.link:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
   outline-offset: 1px;
 }
@@ -372,6 +388,9 @@ textarea {
   font-size: 0.85rem;
   margin-top: 0.2rem;
   color: var(--warn);
+}
+.row-wrap {
+  flex-wrap: wrap;
 }
 .row-side {
   display: flex;
@@ -509,7 +528,67 @@ legend {
   width: auto;
   margin-top: 0.3rem;
 }
+.form h3 {
+  margin: 0;
+}
+.form p {
+  margin: 0;
+}
+.fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+  align-items: end;
+}
+.inline-field {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.5rem;
+}
+.inline-field label {
+  flex: 1;
+  min-width: 0;
+}
+.nested {
+  padding-left: 1.5rem;
+}
+.checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 0.35rem;
+}
+.copy {
+  display: flex;
+  gap: 0.5rem;
+}
+.copy input {
+  min-width: 0;
+  font: 0.85rem ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.notice {
+  background: var(--warn-soft);
+  color: var(--warn);
+  border-radius: 8px;
+  padding: 0.6rem 0.8rem;
+  font-size: 0.9rem;
+}
+.page-notice {
+  margin-bottom: 1.25rem;
+}
+.warn {
+  color: var(--warn);
+}
+.welcome-brand {
+  padding: 0;
+  margin-bottom: 1.5rem;
+}
+.card > code,
+.card p code {
+  font: 0.86em ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow-wrap: anywhere;
+}
 .actions {
+  align-items: center;
   display: flex;
   gap: 0.5rem;
   justify-content: flex-end;
@@ -593,6 +672,23 @@ legend {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+}
+.plain-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.plain-list .row {
+  padding: 0.6rem 0;
+}
+.plain-list .row:hover {
+  background: none;
+}
+.plain-list li + li {
+  border-top: 1px solid var(--line);
+}
+.runs li {
+  padding: 0.6rem 0;
 }
 .timeline {
   gap: 0.4rem;
@@ -723,7 +819,8 @@ pre.text {
   .side {
     position: static;
   }
-  .kinds {
+  .kinds,
+  .fields {
     grid-template-columns: 1fr;
   }
   .page {

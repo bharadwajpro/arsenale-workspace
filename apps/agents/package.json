@@ -1,6 +1,6 @@
 {
   "name": "@arsenale-workspace/agents",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Agents for Arsenale Workspace: a researcher on the Anthropic API and a builder on Claude Code and GitHub.",
   "license": "AGPL-3.0-only",
   "private": true,

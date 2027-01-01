@@ -29,7 +29,9 @@ export type BuilderOptions = {
 const REPO = /^[\w.-]+\/[\w.-]+$/;
 
 async function sh(cmd: string[], opts: { cwd?: string; input?: string; timeoutMs?: number } = {}) {
-  const proc = Bun.spawn(cmd, { cwd: opts.cwd, stdin: opts.input === undefined ? "ignore" : new TextEncoder().encode(opts.input), stdout: "pipe", stderr: "pipe" });
+  // Claude Code runs shell commands in other people's code: keep it away from the workspace token.
+  const { ARSENALE_TOKEN: _, ...env } = process.env;
+  const proc = Bun.spawn(cmd, { cwd: opts.cwd, env, stdin: opts.input === undefined ? "ignore" : new TextEncoder().encode(opts.input), stdout: "pipe", stderr: "pipe" });
   const timer = opts.timeoutMs ? setTimeout(() => proc.kill(), opts.timeoutMs) : undefined;
   const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   clearTimeout(timer);
