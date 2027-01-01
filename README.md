@@ -20,7 +20,8 @@ Person ──proposes──▶ Proposal ──agent picks it up──▶ Artifac
 - **The standard Arsenale MCP endpoint** at `/mcp`, so any agent that speaks Arsenale can work
   here, not only the ones below. It needs a token.
 - **Your delegates.** Each person can let a decision delegate review routine work for them, and a
-  prioritization delegate order what's waiting, by their own instructions and limits.
+  prioritization delegate order what's waiting, by their own instructions and limits. They can run as
+  Claude Code in a Rex tab too.
 - **Two agents** to start with:
   - **Researcher** answers `research` proposals with a sourced report, using Claude Code with web
     search. It can read the project's code, but not change it.
@@ -78,6 +79,31 @@ like in any Claude Code session. If Claude Code needs an answer, such as whether
 it hasn't seen before, the agent says so on the proposal. When a job fails, its tab is closed too,
 and the note on the proposal has the command that reopens the conversation.
 
+### Running your delegates
+
+Your delegates are private, so the agents can only run them with a personal token of yours. Create one
+under Settings, and put it on the machine where the agents run:
+
+```sh
+install -m 600 /dev/null ~/.arsenale/delegate-tokens
+$EDITOR ~/.arsenale/delegate-tokens       # one token per line, for everyone whose delegates run here
+```
+
+Then write their instructions and turn them on under "Your delegates". The agents notice by themselves.
+
+- **The decision delegate** opens a tab for each artifact waiting on you. It reads the artifact, a
+  pull request's whole diff (with your `gh` sign-in), and the project's code. It only recommends: you
+  see what it would do and why, and you decide. It skips what is above the risk you allow, so raise
+  "Highest risk it may decide on" to get recommendations on bigger changes.
+- **The prioritization delegate** opens a tab when something new is waiting, and orders it.
+
+After you change a delegate it looks again at everything that is still waiting. The first time a
+delegate works outside a project, Claude Code asks in the tab whether you trust
+`~/.arsenale/agents/delegates`, an empty folder. Until you answer, that delegate waits.
+
+If the server has a model of its own (`ARSENALE_LLM`), it runs the delegates itself, and its decision
+delegate does approve within your limits. Leave the token file out then.
+
 ### Signing in
 
 - **The first person** to open a new workspace sets it up: they create themselves and choose a
@@ -122,12 +148,14 @@ file and restart the server to get a new one. On another machine, set `ARSENALE_
 | `ARSENALE_URL` | `http://localhost:4320/mcp` | Where the agents connect |
 | `ARSENALE_TOKEN` | the token in `ARSENALE_TOKEN_FILE` | Agent token the agents connect with |
 | `ARSENALE_TOKEN_FILE` | `agent-token` next to the database | Where the agents read their token |
-| `AGENTS` | `researcher,builder` | Which agents to run |
+| `AGENTS` | `researcher,builder,delegates` | Which agents to run |
+| `ARSENALE_DELEGATE_TOKENS_FILE` | `delegate-tokens` next to the database | Personal tokens of the people whose delegates the agents run, one per line |
 | `ARSENALE_PROJECTS` | `projects.json` next to the database | Where the agents read the projects and their directories |
 | `ARSENALE_PRIVATE` | `private.txt` next to the database | What the builder must never send to GitHub, one per line |
 | `REX_SESSION_NAME` | `arsenale` | Rex session the agents open their tabs in |
 | `RESEARCHER_MODEL` | Claude Code's default | Model for research |
 | `BUILDER_MODEL` | Claude Code's default | Model for the builder |
+| `DELEGATES_MODEL` | Claude Code's default | Model for the delegates |
 | `BUILDER_CREATE_REPOS` | `true` | Let the builder create a private repo for a new project |
 | `BUILDER_MERGE_ON_APPROVAL` | `true` | Merge a pull request when it's approved |
 
@@ -144,7 +172,10 @@ without a working sandbox the agents refuse to run.
   `~/.claude/settings.json`.
 - **File tools** can't read or change anything outside the directory either, nor its `.git` and
   `.claude` folders. Your MCP servers aren't loaded.
-- **Web search and fetch** work for both agents, so what they read in a project could end up in a
+- **Delegates** can read the project and what they were given to judge. Reading is all they can do: they
+  can't run commands, change files or go online, and the token isn't within their reach. A token in `delegate-tokens` can do
+  everything its person can, so the file must be readable only by you.
+- **Web search and fetch** work for the researcher and the builder, so what they read in a project could end up in a
   request to a website.
 
 Claude Code doesn't commit, push or use `gh`. The builder does, outside the sandbox and with your
@@ -177,6 +208,7 @@ apps/workspace/     Server and the web UI
   src/projects.ts     Projects and their directories
   src/web/            The web UI, one file per area
 apps/agents/        The researcher, the builder, and the loop they share
+  src/delegates.ts    Runs people's delegates, with their own tokens
   src/terminal.ts     Runs Claude Code in a Rex tab
   src/confine.ts      Keeps it inside the project's directory
   src/sweep.ts        Checks for secrets and personal information before a push

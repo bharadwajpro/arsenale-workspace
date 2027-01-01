@@ -30,7 +30,7 @@ test("the client sends the token, and says what to do when it is refused", async
       return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "no" } }, { status: 401 });
     },
   });
-  await expect(new Arsenale(`${server.url}mcp`, "secret").call("list_agents")).rejects.toThrow(/refused the agent token.*Settings/);
+  await expect(new Arsenale(`${server.url}mcp`, "secret").call("list_agents")).rejects.toThrow(/refused the token.*Settings/);
   expect(seen[0]).toBe("Bearer secret");
   server.stop(true);
 });

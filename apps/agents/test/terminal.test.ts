@@ -111,3 +111,18 @@ test("says once when someone has to answer in the tab", async () => {
   expect(said.length).toBe(1);
   expect(said[0]).toContain("trust the folder");
 });
+
+test("material goes in files that the tab may read, not on the command line", async () => {
+  const done = terminal().run(job({ files: { "task.md": "private" }, tools: ["Read", "Glob"] }));
+  await opened();
+  const files = join(root, "jobs", "prp_1-r1", "files");
+  const command = calls().find((c) => c[0] === "new")!;
+  expect(command.slice(command.indexOf("--tools")).slice(0, 2)).toEqual(["--tools", "Read,Glob"]);
+  const prompt = command.at(-1)!;
+  expect(prompt).toContain(join(files, "task.md"));
+  expect(prompt).not.toContain("private");
+  expect(readFileSync(join(files, "task.md"), "utf8")).toBe("private");
+  expect(JSON.parse(readFileSync(join(root, "jobs", "prp_1-r1", "settings.json"), "utf8")).permissions.additionalDirectories).toEqual([files]);
+  hook("stop", { last_assistant_message: "ok" });
+  await done;
+});
