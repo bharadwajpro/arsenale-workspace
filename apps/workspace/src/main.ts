@@ -48,7 +48,8 @@ const server = Bun.serve({
   port: Number(process.env.PORT ?? 4320),
   hostname: process.env.HOST ?? "127.0.0.1",
   idleTimeout: 0,
-  development: process.env.NODE_ENV !== "production",
+  // Development mode shows anyone who can open the page the source, with its paths on this machine.
+  development: process.env.NODE_ENV === "development",
   routes: { "/": index },
   maxRequestBodySize: 4 * 1024 * 1024,
   async fetch(req, server) {

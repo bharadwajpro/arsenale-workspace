@@ -5,3 +5,5 @@ dist/
 *.db-wal
 *.db-shm
 agent-token
+projects.json
+private.txt

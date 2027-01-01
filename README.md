@@ -124,6 +124,7 @@ file and restart the server to get a new one. On another machine, set `ARSENALE_
 | `ARSENALE_TOKEN_FILE` | `agent-token` next to the database | Where the agents read their token |
 | `AGENTS` | `researcher,builder` | Which agents to run |
 | `ARSENALE_PROJECTS` | `projects.json` next to the database | Where the agents read the projects and their directories |
+| `ARSENALE_PRIVATE` | `private.txt` next to the database | What the builder must never send to GitHub, one per line |
 | `REX_SESSION_NAME` | `arsenale` | Rex session the agents open their tabs in |
 | `RESEARCHER_MODEL` | Claude Code's default | Model for research |
 | `BUILDER_MODEL` | Claude Code's default | Model for the builder |
@@ -151,6 +152,21 @@ sign-in, and without running the repository's git hooks. This guards against mis
 against a determined attacker: review a pull request before you run its code yourself, and remember
 that everyone who can sign in can add projects and propose work on them.
 
+### What reaches GitHub
+
+Before the builder pushes anything, it checks every new commit, its message and the pull request's
+text. It stops, with nothing sent, when it finds:
+
+- **Secrets:** private keys, tokens of well-known services, passwords in database URLs, and files such
+  as `.env`.
+- **Personal information:** the path of your home directory, the email addresses in your git
+  configuration, and anything you list in `~/.arsenale/private.txt`. Put your other addresses, phone
+  number or anything else there, one per line; lines starting with `#` are ignored.
+
+The note on the proposal says where it found something, not what. The work stays on its local branch.
+Names, and secrets without a recognizable form, are only caught if you list them. Claude Code is also
+told to look for security problems in its change, but that is no guarantee: you still have to review it.
+
 ## Layout
 
 ```
@@ -163,6 +179,7 @@ apps/workspace/     Server and the web UI
 apps/agents/        The researcher, the builder, and the loop they share
   src/terminal.ts     Runs Claude Code in a Rex tab
   src/confine.ts      Keeps it inside the project's directory
+  src/sweep.ts        Checks for secrets and personal information before a push
 vendor/arsenale/    The Arsenale standard and reference engine (git submodule)
 ```
 
