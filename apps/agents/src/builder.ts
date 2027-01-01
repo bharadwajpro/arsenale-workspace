@@ -7,6 +7,9 @@
  * people review. A rejection's comments go back to Claude Code on the same branch; an approval
  * merges the pull request.
  *
+ * Nothing is pushed or written on GitHub before it has been checked for secrets and personal
+ * information (see sweep.ts).
+ *
  * Claude Code is confined to the directory (see confine.ts). The git commands here are not, so they
  * don't run the repository's hooks, which Claude Code may have changed.
  *
@@ -20,6 +23,7 @@ import type { ArtifactInput } from "./arsenale";
 import { projectOf, readProjects, type Project } from "./projects";
 import { Waiting, type Tell, type Worker } from "./runner";
 import { sh } from "./sh";
+import { sweep, withoutPaths } from "./sweep";
 import type { Terminal } from "./terminal";
 
 export type BuilderOptions = {
@@ -31,6 +35,8 @@ export type BuilderOptions = {
   createRepos?: boolean;
   /** Merge the pull request when its artifact is approved. On by default. */
   mergeOnApproval?: boolean;
+  /** What must never reach GitHub, besides what sweep.ts knows by itself. Unset reads the person's list. */
+  private?: string[];
 };
 
 const PREFIX = "arsenale/";
@@ -72,6 +78,7 @@ export function builder(opts: BuilderOptions): Worker {
       }
       if (!(await has("rev-parse", "--git-dir"))) await git("init", "-q", "-b", "main");
       if (!(await has("rev-parse", "HEAD"))) await git("-c", "user.name=Arsenale Builder", "-c", "user.email=builder@arsenale.invalid", "commit", "-q", "--allow-empty", "-m", "Start the project");
+      await sweep(git, { "the proposal's title": p.title, "the directory's name": basename(dir) }, opts);
       await sh(["gh", "repo", "create", basename(dir), "--private", "--source", dir, "--remote", "origin", "--push", "--description", p.title.slice(0, 300)]);
     }
     const repo = JSON.parse(await sh(["gh", "repo", "view", "--json", "nameWithOwner,defaultBranchRef"], { cwd: dir })) as { nameWithOwner: string; defaultBranchRef: { name: string } };
@@ -147,13 +154,16 @@ export function builder(opts: BuilderOptions): Worker {
     return summary;
   }
 
-  /** Commit everything and push. Returns the lines changed. */
-  async function commitAndPush({ git, branch, base }: Checkout, message: string) {
+  /** Commit everything and push, unless the commits or the summary have something private in them. Returns the lines changed. */
+  async function commitAndPush({ git, dir, branch, base }: Checkout, message: string, summary: string) {
     if ((await git("symbolic-ref", "-q", "--short", "HEAD").catch(() => "")) !== branch) throw new Error(`the directory was switched away from ${branch} while Claude Code was working`);
     if (await git("status", "--porcelain")) await commit(git, message);
     const pushed = (await git("ls-remote", "--heads", "origin", branch)) ? `origin/${branch}` : `origin/${base}`;
     const stat = await git("diff", "--shortstat", `${pushed}..HEAD`);
     if (!stat) throw new Error("Claude Code finished without changing any files");
+    await sweep(git, { "the summary for the pull request": summary }, opts).catch((e: Error) => {
+      throw new Error(`${e.message}\n\nThe work is on the branch ${branch} in ${dir}. To use it, take these out of its commits there (a new commit on top still publishes the old ones), or check that they are harmless, and push it yourself.`);
+    });
     await git("push", "-q", "-u", "origin", branch);
     const lines = [...stat.matchAll(/(\d+) (insertion|deletion)/g)].reduce((n, m) => n + Number(m[1]), 0);
     return { stat, lines };
@@ -180,6 +190,8 @@ ${p.body.trim() || "(No further details were given.)"}
 
 Make the change. Follow the conventions already in the repository. Run its tests, linters or build if it has them, and fix what you break. ${p.kind === "new_project" ? "This is a new project: set it up with a README that explains what it is and how to run it." : ""}
 
+It will be published on GitHub. Before you finish, go through everything you changed and fix any security problem you find. Leave out secrets and personal information, such as real names, email addresses and paths in someone's home directory, in the files and in your summary. Use made-up values in tests and examples.
+
 Do not commit, push, switch branches or open a pull request: that happens after you finish. Nobody may be watching, so decide for yourself rather than asking.
 
 When you are done, reply with a short summary for the reviewer, in markdown: what you changed and why, how you checked it, and anything they should look at closely.`;
@@ -192,8 +204,8 @@ When you are done, reply with a short summary for the reviewer, in markdown: wha
 
     work: (p, tell) =>
       onBranch(p, async (c) => {
-        const summary = await claude(p, 1, c.dir, task(p), tell);
-        const change = await commitAndPush(c, `${p.title}\n\nArsenale proposal ${p.id}`);
+        const summary = withoutPaths(await claude(p, 1, c.dir, task(p), tell), c.dir);
+        const change = await commitAndPush(c, `${p.title}\n\nArsenale proposal ${p.id}`, summary);
         const body = `${summary}\n\n---\n\nOpened by the Arsenale builder for proposal \`${p.id}\`. Approve or request changes in Arsenale Workspace${mergeOnApproval ? ": an approval there merges this pull request" : ""}.`;
         const url = await sh(["gh", "pr", "create", "--repo", c.repo, "--head", c.branch, "--base", c.base, "--title", p.title.slice(0, 250), "--body-file", "-"], { cwd: c.dir, input: body });
         return artifact(p, c, url.split("\n").pop()!, summary, change);
@@ -211,8 +223,8 @@ You already made a first version of this change on this branch, and the reviewer
 ${feedback.map((f) => `- ${f}`).join("\n") || "- (no comment given)"}
 
 Address every point. Reply with a summary of what you changed in response.`;
-        const summary = await claude(p, revision, c.dir, prompt, tell);
-        const change = await commitAndPush(c, `Address review: ${p.title}\n\nArsenale proposal ${p.id}, revision ${revision}`);
+        const summary = withoutPaths(await claude(p, revision, c.dir, prompt, tell), c.dir);
+        const change = await commitAndPush(c, `Address review: ${p.title}\n\nArsenale proposal ${p.id}, revision ${revision}`, summary);
         const url = rejected.content.format === "link" ? rejected.content.url : await sh(["gh", "pr", "view", c.branch, "--repo", c.repo, "--json", "url", "-q", ".url"]);
         await sh(["gh", "pr", "comment", url, "--body-file", "-"], { input: `**Revision ${revision}**\n\n${summary}` });
         return artifact(p, c, url, summary, change);

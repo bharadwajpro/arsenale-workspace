@@ -21,6 +21,7 @@ const proposal = (id = "prp_1", systems = ["app"]) => ({ id, kind: "improvement"
 
 const make = (o = {}) =>
   builder({
+    private: ["Ada Example"],
     ...o,
     projects: () => [{ name: "app", directory: dir }],
     terminal: {
@@ -156,4 +157,25 @@ test("nothing Claude Code leaves behind runs when the builder uses git", async (
   };
   await expect(make().work(proposal("prp_2"), tell)).rejects.toThrow("git repository inside");
   expect(await git("log", "-1", "--format=%s")).toBe("start"); // not committed either
+});
+
+test("sends nothing to GitHub that has something private in it", async () => {
+  edit = () => writeFileSync(join(dir, "hi.txt"), "By Ada Example\n");
+  const error = await make().work(proposal(), tell).catch((e) => e);
+  expect(error.message).toContain("hi.txt:1: entry 1 of your private list");
+  expect(error.message).not.toContain("Ada");
+  expect(await git("ls-remote", "--heads", "origin", "arsenale/prp_1")).toBe("");
+  expect(readFileSync(join(root, "gh.log"), "utf8")).not.toContain("pr create");
+  // The work is kept, and the person's branch is back.
+  expect(await git("show", "arsenale/prp_1:hi.txt")).toBe("By Ada Example");
+  expect(await git("branch", "--show-current")).toBe("main");
+
+  // What is in a new project's directory already is checked before its repository is created.
+  await git("remote", "remove", "origin");
+  await git("update-ref", "-d", "refs/remotes/origin/main");
+  writeFileSync(join(dir, "old.txt"), "Ada Example\n");
+  await git("add", "-A");
+  await git("commit", "-q", "-m", "old");
+  await expect(make().work({ ...proposal("prp_3"), kind: "new_project" } as Proposal, tell)).rejects.toThrow("old.txt:1");
+  expect(readFileSync(join(root, "gh.log"), "utf8")).not.toContain("repo create");
 });

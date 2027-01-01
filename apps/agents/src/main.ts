@@ -9,6 +9,8 @@
  *   ARSENALE_TOKEN_FILE            read the token from this file instead
  *   ARSENALE_PROJECTS              file with the projects and their directories (default: the one the
  *                                  server keeps next to its database)
+ *   ARSENALE_PRIVATE               file with what must never reach GitHub, one per line (default:
+ *                                  private.txt next to the database)
  *   REX_SESSION_NAME               Rex session the agents open their tabs in (default: arsenale)
  *   POLL_SECONDS                   how often each agent looks for work (default 10)
  *

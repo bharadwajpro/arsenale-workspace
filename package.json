@@ -8,7 +8,7 @@
   ],
   "scripts": {
     "start": "bun apps/workspace/src/main.ts",
-    "dev": "bun --hot apps/workspace/src/main.ts",
+    "dev": "NODE_ENV=development bun --hot apps/workspace/src/main.ts",
     "agents": "bun apps/agents/src/main.ts",
     "reset-password": "bun apps/workspace/src/reset-password.ts",
     "test": "bun test apps",
