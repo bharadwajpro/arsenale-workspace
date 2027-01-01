@@ -10,7 +10,8 @@
  *   PORT                  default 4320
  *   HOST                  address to listen on, default 127.0.0.1 (this machine only)
  *   ARSENALE_DB           SQLite file, default ~/.arsenale/workspace.db. A token for the agents on
- *                         this machine is written next to it, to `agent-token`, and projects are kept in `projects.json`.
+ *                         this machine is written next to it, to `agent-token`, one for running people's
+ *                         delegates to `delegate-token`, and projects are kept in `projects.json`.
  *   ANTHROPIC_API_KEY     or an `ant auth login` profile, with ARSENALE_LLM=anthropic, lets the
  *                         server run people's delegates with Claude. Without it, delegates wait.
  */
@@ -38,8 +39,11 @@ setInterval(() => engine.sweep().catch((e) => log(`sweep failed: ${e}`)), 60_000
 // It holds password hashes, so only this user may read it. SQLite gives its -wal and -shm files the same mode.
 for (const f of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) if (existsSync(f)) chmodSync(f, 0o600);
 const auth = new Auth(dbPath);
-const tokenNote = await auth.ensureTokenFile(join(dirname(dbPath), "agent-token"));
-if (tokenNote) log(tokenNote);
+for (const kind of ["agent", "delegate"] as const) {
+  if (kind === "delegate" && engine.providers) continue; // the server runs delegates itself
+  const note = await auth.ensureTokenFile(join(dirname(dbPath), `${kind}-token`), kind);
+  if (note) log(note);
+}
 
 const api = createApi(engine, auth, new Projects(join(dirname(dbPath), "projects.json")));
 const mcp = createMcpHandler(engine, auth);

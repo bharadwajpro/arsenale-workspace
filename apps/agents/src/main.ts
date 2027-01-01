@@ -11,8 +11,8 @@
  *                                  server keeps next to its database)
  *   ARSENALE_PRIVATE               file with what must never reach GitHub, one per line (default:
  *                                  private.txt next to the database)
- *   ARSENALE_DELEGATE_TOKENS_FILE  personal tokens of the people whose delegates run here, one per line
- *                                  (default: delegate-tokens next to the database)
+ *   ARSENALE_DELEGATE_TOKEN_FILE   the token for running people's delegates (default: the one the server
+ *                                  wrote next to its database)
  *   REX_SESSION_NAME               Rex session the agents open their tabs in (default: arsenale)
  *   POLL_SECONDS                   how often each agent looks for work (default 10)
  *
@@ -26,11 +26,11 @@
  */
 import { Arsenale } from "./arsenale";
 import { builder } from "./builder";
-import { delegates, readDelegateTokens, startDelegates } from "./delegates";
+import { delegates, startDelegates } from "./delegates";
 import { researcher } from "./researcher";
 import { startWorker, type Worker } from "./runner";
 import { rex } from "./terminal";
-import { readToken } from "./token";
+import { readDelegateToken, readToken } from "./token";
 
 const url = process.env.ARSENALE_URL ?? "http://localhost:4320/mcp";
 const pollMs = Number(process.env.POLL_SECONDS ?? 10) * 1000;
@@ -65,8 +65,8 @@ try {
 const arsenale = new Arsenale(url, token);
 for (const name of wanted) {
   if (name === "delegates") {
-    startDelegates(delegates({ terminal, model: process.env.DELEGATES_MODEL }), (t) => new Arsenale(url, t), readDelegateTokens, pollMs);
-    console.error("[agents] Delegates run for everyone with a personal token in the delegate-tokens file");
+    startDelegates(delegates({ terminal, model: process.env.DELEGATES_MODEL }), (t) => new Arsenale(url, t), readDelegateToken, pollMs);
+    console.error("[agents] Delegates run for everyone who turned theirs on");
     continue;
   }
   const make = available[name];

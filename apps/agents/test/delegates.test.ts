@@ -1,6 +1,6 @@
 /** Delegates through the real `/mcp` endpoint and its tokens, with a stand-in for Claude Code. */
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULTS_DIR, Engine, seedDefaults, SqliteStorage } from "@arsenale/server";
@@ -8,7 +8,7 @@ import type { Person } from "@arsenale/spec";
 import { Auth } from "../../workspace/src/auth";
 import { createMcpHandler } from "../../workspace/src/mcp-auth";
 import { Arsenale } from "../src/arsenale";
-import { delegates, parseAnswer, readDelegateTokens, recommend, startDelegates } from "../src/delegates";
+import { delegates, parseAnswer, recommend, startDelegates } from "../src/delegates";
 import type { Job } from "../src/terminal";
 
 const PR = "https://github.com/acme/app/pull/7";
@@ -44,7 +44,7 @@ beforeEach(async () => {
   const auth = new Auth();
   ada = await engine.createPerson({ type: "system" }, { name: "Ada", roles: [{ personaId: "software-engineer" }, { personaId: "product-manager" }] });
   await engine.registerAgent({ type: "system" }, { id: "bot", name: "Bot", handles: ["improvement"] });
-  token = (await auth.createToken("personal", "delegates", ada.id)).token;
+  token = (await auth.createToken("delegate", "delegates", null)).token;
   agentToken = (await auth.createToken("agent", "agents", null)).token;
   const handle = createMcpHandler(engine, auth);
   server = Bun.serve({ port: 0, fetch: handle });
@@ -59,7 +59,7 @@ test("the decision delegate reads the whole change and only recommends", async (
   const a = await submit();
   expect((await queue())[0]!.state).toBe("delegate_pending");
   const run = make();
-  await run(connect(token));
+  await run(connect(token), ada.id);
 
   expect(jobs.length).toBe(1);
   expect(jobs[0]!.cwd).toBe(dir);
@@ -75,20 +75,20 @@ test("the decision delegate reads the whole change and only recommends", async (
   expect((await engine.delegateRuns(ada.id, "decision"))[0]).toMatchObject({ outcome: "defer", confidence: 0.95 });
   expect(forgotten).toEqual([jobs[0]!.id]);
 
-  await run(connect(token));
+  await run(connect(token), ada.id);
   expect(jobs.length).toBe(1);
 });
 
 test("it looks at what was already waiting when it is turned on or changed", async () => {
   await submit();
   const run = make();
-  await run(connect(token));
+  await run(connect(token), ada.id);
   expect(jobs).toEqual([]);
   await turnOn("decision");
-  await run(connect(token));
+  await run(connect(token), ada.id);
   expect(jobs.length).toBe(1);
   await turnOn("decision", { instructions: "Be strict." });
-  await run(connect(token));
+  await run(connect(token), ada.id);
   expect(jobs.length).toBe(2);
 });
 
@@ -96,7 +96,7 @@ test("limits, unreadable links and failures leave it to the person, with the rea
   await turnOn("decision");
   await submit({ risk: "high" });
   await submit({ content: { format: "link", url: "https://example.com/x" } });
-  await make()(connect(token));
+  await make()(connect(token), ada.id);
   expect(jobs).toEqual([]);
   expect((await queue()).map((i) => i.deferredBecause).sort()).toEqual(["It has no recommendation: it can only open links to GitHub pull requests.", "risk high is above the delegate's limit (low)"]);
 
@@ -104,7 +104,7 @@ test("limits, unreadable links and failures leave it to the person, with the rea
   answer = () => {
     throw new Error("the tab was closed");
   };
-  await make()(connect(token));
+  await make()(connect(token), ada.id);
   expect((await queue()).find((i) => i.artifact.title === "Third")).toMatchObject({ state: "awaiting_human", deferredBecause: "It couldn't look at this: the tab was closed" });
 });
 
@@ -115,10 +115,10 @@ test("an answer from before the delegate changed is dropped", async () => {
     await turnOn("decision", { instructions: "Approve nothing." });
     return says({})();
   };
-  await make()(connect(token));
+  await make()(connect(token), ada.id);
   expect((await queue())[0]!.deferredBecause).toBeUndefined();
   answer = says({ verdict: "reject", rationale: "Not wanted." });
-  await make()(connect(token));
+  await make()(connect(token), ada.id);
   expect((await queue())[0]!.deferredBecause).toBe("It recommends requesting changes. Not wanted.");
 });
 
@@ -130,9 +130,9 @@ test("the prioritization delegate ranks once per change", async () => {
   const idOf = (artifact: string) => items.find((i) => i.artifactId === artifact)!.id;
   answer = () => JSON.stringify({ items: [{ id: idOf(b.id), level: "p0", reason: "Urgent" }, { id: idOf(a.id), level: "p2", reason: "Normal" }] });
   const run = make();
-  await run(connect(token));
-  await run(connect(token));
-  await make()(connect(token)); // after a restart
+  await run(connect(token), ada.id);
+  await run(connect(token), ada.id);
+  await make()(connect(token), ada.id); // after a restart
   expect(jobs.length).toBe(1);
   expect(jobs[0]!.cwd).toBe(join(dir, "empty"));
   const after = await engine.queue(ada.id);
@@ -140,43 +140,34 @@ test("the prioritization delegate ranks once per change", async () => {
   expect(after.items.map((i) => [i.artifactId, i.priority?.level])).toEqual([[b.id, "p0"], [a.id, "p2"]]);
 
   await submit({ title: "Third" });
-  await run(connect(token));
+  await run(connect(token), ada.id);
   expect(jobs.length).toBe(2);
 });
 
 test("delegates that are off do nothing, and an agent token can't run them", async () => {
   await submit();
-  await make()(connect(token));
+  await make()(connect(token), ada.id);
   expect(jobs).toEqual([]);
-  await expect(make()(connect(agentToken))).rejects.toThrow(/agent token can't use get_delegates/);
+  await expect(make()(connect(agentToken), ada.id)).rejects.toThrow(/agent token can't use get_delegates/);
 });
 
-test("each person's delegates run on their own", async () => {
+test("each person's delegates run on their own, and people who left have none", async () => {
   const seen: string[] = [];
+  const people = [{ id: "stuck", active: true }, { id: "fine", active: true }, { id: "left", active: false }];
   const timer = startDelegates(
-    async (api) => {
-      const t = (api as unknown as { t: string }).t;
-      seen.push(t);
-      if (t === "stuck") await new Promise(() => {});
+    async (_, id) => {
+      seen.push(id);
+      if (id === "stuck") await new Promise(() => {});
     },
-    (t) => ({ t }) as never,
-    () => ["stuck", "fine"],
+    () => ({ call: async () => people }) as never,
+    () => "token",
     5,
   );
   await Bun.sleep(60);
   clearInterval(timer);
   expect(seen.filter((t) => t === "stuck").length).toBe(1);
   expect(seen.filter((t) => t === "fine").length).toBeGreaterThan(1);
-});
-
-test("tokens come from a file only its owner can read", () => {
-  const file = join(dir, "delegate-tokens");
-  const env = { ARSENALE_DELEGATE_TOKENS_FILE: file };
-  expect(readDelegateTokens(env)).toEqual([]);
-  writeFileSync(file, "# Ada\none\n\n two \none\n", { mode: 0o600 });
-  expect(readDelegateTokens(env)).toEqual(["one", "two"]);
-  chmodSync(file, 0o644);
-  expect(() => readDelegateTokens(env)).toThrow(/chmod 600/);
+  expect(seen).not.toContain("left");
 });
 
 test("answers are read with or without a fence, and must be complete", () => {

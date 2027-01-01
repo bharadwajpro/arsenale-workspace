@@ -25,7 +25,7 @@ export function DelegatesPage({ hasModel }: { hasModel: boolean }) {
       </header>
       {!hasModel && (
         <div className="notice page-notice">
-          This server has no model of its own, so your delegates run where your personal token is: in the agents on the server machine, as Claude Code in a Rex tab, or in an MCP client connected as you. In a Rex tab, the decision delegate only recommends, and you decide. Without either, everything waits for you.
+          The agents on the server machine run your delegates, as Claude Code in a Rex tab. There, the decision delegate only recommends, and you decide. While the agents aren't running, everything waits for you.
         </div>
       )}
       {!d.data ? (

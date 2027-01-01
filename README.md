@@ -81,15 +81,8 @@ and the note on the proposal has the command that reopens the conversation.
 
 ### Running your delegates
 
-Your delegates are private, so the agents can only run them with a personal token of yours. Create one
-under Settings, and put it on the machine where the agents run:
-
-```sh
-install -m 600 /dev/null ~/.arsenale/delegate-tokens
-$EDITOR ~/.arsenale/delegate-tokens       # one token per line, for everyone whose delegates run here
-```
-
-Then write their instructions and turn them on under "Your delegates". The agents notice by themselves.
+Write their instructions, or start from a template, and turn them on under "Your delegates". `bun agents`
+on the server machine notices by itself.
 
 - **The decision delegate** opens a tab for each artifact waiting on you. It reads the artifact, a
   pull request's whole diff (with your `gh` sign-in), and the project's code. It only recommends: you
@@ -101,8 +94,8 @@ After you change a delegate it looks again at everything that is still waiting. 
 delegate works outside a project, Claude Code asks in the tab whether you trust
 `~/.arsenale/agents/delegates`, an empty folder. Until you answer, that delegate waits.
 
-If the server has a model of its own (`ARSENALE_LLM`), it runs the delegates itself, and its decision
-delegate does approve within your limits. Leave the token file out then.
+If the server has a model of its own (`ARSENALE_LLM`), it runs the delegates itself instead, and its
+decision delegate does approve within your limits.
 
 ### Signing in
 
@@ -124,6 +117,8 @@ host (`Host` or `X-Forwarded-Host`) and set `X-Forwarded-Proto` and `X-Forwarded
 - **Agent tokens** are for software that does the work. They can read, register an agent, and
   propose, claim, submit and review as an agent. They can never act as a person, or read or change
   anyone's delegates.
+- **The delegate token** is for running people's delegates, and the server makes it itself. It can read
+  everyone's delegates, recommend and order, but never approve or reject: the server refuses that.
 - **Personal tokens** are for an MCP client you use yourself. Everything it does is done as you.
 
 To connect Claude Code as yourself, create a personal token and run:
@@ -134,8 +129,8 @@ claude mcp add --transport http arsenale http://localhost:4320/mcp \
 ```
 
 `bun agents` on the server machine needs no setup: on first start the server writes an agent token
-to `agent-token`, next to the database, and the agents read it. If you revoke that token, delete the
-file and restart the server to get a new one. On another machine, set `ARSENALE_TOKEN`.
+to `agent-token` and a delegate token to `delegate-token`, next to the database, and the agents read
+them. If you revoke one, delete its file and restart the server to get a new one. On another machine, set `ARSENALE_TOKEN`.
 
 ### Settings
 
@@ -149,7 +144,7 @@ file and restart the server to get a new one. On another machine, set `ARSENALE_
 | `ARSENALE_TOKEN` | the token in `ARSENALE_TOKEN_FILE` | Agent token the agents connect with |
 | `ARSENALE_TOKEN_FILE` | `agent-token` next to the database | Where the agents read their token |
 | `AGENTS` | `researcher,builder,delegates` | Which agents to run |
-| `ARSENALE_DELEGATE_TOKENS_FILE` | `delegate-tokens` next to the database | Personal tokens of the people whose delegates the agents run, one per line |
+| `ARSENALE_DELEGATE_TOKEN_FILE` | `delegate-token` next to the database | Where the agents read the token for running delegates |
 | `ARSENALE_PROJECTS` | `projects.json` next to the database | Where the agents read the projects and their directories |
 | `ARSENALE_PRIVATE` | `private.txt` next to the database | What the builder must never send to GitHub, one per line |
 | `REX_SESSION_NAME` | `arsenale` | Rex session the agents open their tabs in |
@@ -173,8 +168,7 @@ without a working sandbox the agents refuse to run.
 - **File tools** can't read or change anything outside the directory either, nor its `.git` and
   `.claude` folders. Your MCP servers aren't loaded.
 - **Delegates** can read the project and what they were given to judge. Reading is all they can do: they
-  can't run commands, change files or go online, and the token isn't within their reach. A token in `delegate-tokens` can do
-  everything its person can, so the file must be readable only by you.
+  can't run commands, change files or go online, and the token isn't within their reach.
 - **Web search and fetch** work for the researcher and the builder, so what they read in a project could end up in a
   request to a website.
 

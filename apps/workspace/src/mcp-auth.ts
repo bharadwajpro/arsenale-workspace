@@ -3,6 +3,8 @@
  * this checks the token and every JSON-RPC message before the message reaches it:
  *
  *   agent token     may read, and do an agent's work as `agent:<id>`. Never acts as a person.
+ *   delegate token  may read, and run the delegates people turned on. It can recommend and order, but
+ *                   never approve or reject: every decision it sends must leave it to the person.
  *   personal token  acts as one person: `as` and `personId` are filled in, or refused if they name
  *                   someone else.
  *
@@ -34,6 +36,9 @@ export const TOOLS = new Map<string, "read" | "as" | "own">([
 
 /** What an agent token may call besides the `read` tools, always with `as: agent:<id>`. */
 const AGENT_TOOLS = new Set(["claim_proposal", "submit_artifact", "withdraw_artifact", "complete_proposal", "propose", "review_artifact"]);
+
+/** What a delegate token may call besides the `read` tools. */
+const DELEGATE_TOOLS = new Set(["get_delegates", "list_delegate_history", "get_delegate_task", "submit_delegate_answer"]);
 
 const METHODS = new Set(["initialize", "ping", "notifications/initialized", "notifications/cancelled", "notifications/progress", "tools/list", "prompts/list"]);
 
@@ -71,6 +76,15 @@ async function toolArgs(engine: Engine, caller: Caller, tool: string, args: Json
     if (typeof args.as !== "string" || !/^agent:./.test(args.as)) throw new Refused('an agent token acts only as an agent: pass "as": "agent:<id>"');
     return args;
   }
+  if (caller.kind === "delegate") {
+    if (engine.providers) throw new Refused("this server runs delegates with its own model");
+    if (use === "read") return args;
+    if (!DELEGATE_TOOLS.has(tool)) throw new Refused(`a delegate token can't use ${tool}`);
+    if (tool === "submit_delegate_answer" && args.kind !== "prioritization" && !(isObject(args.judgement) && args.judgement.verdict === "defer")) {
+      throw new Refused("a delegate token can only recommend: the verdict must be defer");
+    }
+    return args;
+  }
   const me = `person:${caller.personId}`;
   if (use === "read") return args;
   if (use === "as") {
@@ -94,7 +108,7 @@ async function checkMessage(engine: Engine, caller: Caller, msg: unknown): Promi
 
   if (msg.method === "tools/call") return { ...msg, params: { ...params, arguments: await toolArgs(engine, caller, params.name, args) } };
   // The prompts are a person's delegate instructions.
-  if (caller.kind !== "personal") throw new Refused("an agent token can't use delegate prompts");
+  if (caller.kind !== "personal") throw new Refused(`${caller.kind === "agent" ? "an agent" : "a delegate"} token can't use delegate prompts`);
   return { ...msg, params: { ...params, arguments: await ownArgs(engine, caller.personId, args) } };
 }
 

@@ -19,9 +19,9 @@ const INVITE_DAYS = 7;
 const MAX_FAILURES = 10;
 const FAILURE_WINDOW = 15 * MINUTE;
 
-export type TokenKind = "agent" | "personal";
-/** Who an MCP token speaks for: any agent, or one person. */
-export type Caller = { kind: "agent" } | { kind: "personal"; personId: string };
+export type TokenKind = "agent" | "personal" | "delegate";
+/** Who an MCP token speaks for: any agent, the delegates people turned on, or one person. */
+export type Caller = { kind: "agent" } | { kind: "delegate" } | { kind: "personal"; personId: string };
 export type TokenInfo = { id: string; name: string; kind: TokenKind; createdAt: string; lastUsedAt: string | null };
 type TokenRow = { id: string; kind: TokenKind; personId: string | null; used: number | null };
 
@@ -196,7 +196,7 @@ export class Auth {
 
   // ── Tokens ─────────────────────────────────────────────────────────────────
 
-  /** Create a token. The token itself is only ever returned here. Agent tokens belong to the workspace, not a person. */
+  /** Create a token. The token itself is only ever returned here. Agent and delegate tokens belong to the workspace, not a person. */
   async createToken(kind: TokenKind, name: string, personId: string | null): Promise<{ id: string; token: string }> {
     const id = `tok_${randomBytes(8).toString("hex")}`;
     const token = `arsenale_${kind}_${secret()}`;
@@ -208,17 +208,17 @@ export class Auth {
     return { id, token };
   }
 
-  /** Agent tokens, and this person's own. */
+  /** The workspace's tokens, and this person's own. */
   listTokens(personId: string): TokenInfo[] {
     const rows = this.db
-      .query("SELECT id, kind, name, created_at AS created, last_used_at AS used FROM auth_tokens WHERE kind = 'agent' OR person_id = ? ORDER BY created_at DESC, id")
+      .query("SELECT id, kind, name, created_at AS created, last_used_at AS used FROM auth_tokens WHERE kind IN ('agent', 'delegate') OR person_id = ? ORDER BY created_at DESC, id")
       .all(personId) as { id: string; kind: TokenKind; name: string; created: number; used: number | null }[];
     return rows.map((r) => ({ id: r.id, kind: r.kind, name: r.name, createdAt: new Date(r.created).toISOString(), lastUsedAt: r.used ? new Date(r.used).toISOString() : null }));
   }
 
   /** Revoke a token the person can see. */
   async revokeToken(id: string, personId: string) {
-    const done = await this.write(() => this.db.query("DELETE FROM auth_tokens WHERE id = ? AND (kind = 'agent' OR person_id = ?)").run(id, personId).changes);
+    const done = await this.write(() => this.db.query("DELETE FROM auth_tokens WHERE id = ? AND (kind IN ('agent', 'delegate') OR person_id = ?)").run(id, personId).changes);
     if (!done) throw new HttpError(404, "not_found", "no such token");
   }
 
@@ -233,27 +233,27 @@ export class Auth {
       // Only for display, so to the minute is enough, and a failure doesn't matter.
       this.write(() => this.db.query("UPDATE auth_tokens SET last_used_at = ? WHERE id = ?").run(this.now(), row.id)).catch(() => {});
     }
-    if (row.kind === "agent") return { kind: "agent" };
+    if (row.kind === "agent" || row.kind === "delegate") return { kind: row.kind };
     return row.personId ? { kind: "personal", personId: row.personId } : undefined;
   }
 
   /**
-   * The token `bun agents` on this machine uses, in a file only this user can read. Created once:
+   * A token `bun agents` on this machine uses, for its agents or for delegates, in a file only this user can read. Created once:
    * if it was revoked, it stays revoked until someone deletes the file. Returns what to log, if anything.
    */
-  async ensureTokenFile(path: string): Promise<string | undefined> {
+  async ensureTokenFile(path: string, kind: "agent" | "delegate" = "agent"): Promise<string | undefined> {
     if (existsSync(path)) {
       const row = this.findToken(readFileSync(path, "utf8").trim());
-      return row?.kind === "agent" ? undefined : `the agent token in ${path} is not valid here (revoked?). Delete the file and restart to get a new one`;
+      return row?.kind === kind ? undefined : `the ${kind} token in ${path} is not valid here (revoked?). Delete the file and restart to get a new one`;
     }
-    const { id, token } = await this.createToken("agent", "Agents on the server machine", null);
+    const { id, token } = await this.createToken(kind, kind === "agent" ? "Agents on the server machine" : "Delegates on the server machine", null);
     try {
       writeFileSync(path, `${token}\n`, { mode: 0o600, flag: "wx" });
     } catch (e) {
       await this.write(() => this.db.query("DELETE FROM auth_tokens WHERE id = ?").run(id));
       throw e;
     }
-    return `wrote a token for the agents to ${path}`;
+    return `wrote a token for the ${kind === "agent" ? "agents" : "delegates"} to ${path}`;
   }
 
   close() {

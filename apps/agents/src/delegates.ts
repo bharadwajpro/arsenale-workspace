@@ -1,6 +1,6 @@
 /**
- * Runs people's delegates with Claude Code in a Rex tab, for everyone who left a personal token on
- * this machine. Delegates are private, so an agent token can't do this.
+ * Runs the delegates people turned on, with Claude Code in a Rex tab. It uses the delegate token the
+ * server writes on its machine, which can read, recommend and order, but not approve or reject.
  *
  *   decision        looks at what waits on the person, including a pull request's diff and the
  *                   project's code, and says what it would do. It only recommends: every answer
@@ -11,10 +11,10 @@
  * go online. This worker sends the answer, and the server applies the person's limits to it.
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
-import type { Artifact, DelegateRun, PersonDelegate, PrioritizationLimits, Proposal, QueueItem } from "@arsenale/spec";
+import { join } from "node:path";
+import type { Artifact, DelegateRun, Person, PersonDelegate, PrioritizationLimits, Proposal, QueueItem } from "@arsenale/spec";
 import type { Arsenale } from "./arsenale";
 import { projectOf, readProjects, type Project } from "./projects";
 import { sh } from "./sh";
@@ -42,16 +42,6 @@ const PULL_REQUEST = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/;
 const log = (msg: string) => console.error(`[delegates] ${msg}`);
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const hash = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
-
-/** The personal tokens people left for their delegates, one per line. None when there is no file. */
-export function readDelegateTokens(env: Record<string, string | undefined> = process.env): string[] {
-  const file = env.ARSENALE_DELEGATE_TOKENS_FILE ?? join(dirname(env.ARSENALE_DB ?? join(homedir(), ".arsenale", "workspace.db")), "delegate-tokens");
-  if (!existsSync(file)) return [];
-  // Each one can do everything its person can.
-  if (statSync(file).mode & 0o077) throw new Error(`other users of this machine can get at ${file}. Run: chmod 600 ${file}`);
-  const lines = readFileSync(file, "utf8").split("\n").map((l) => l.trim());
-  return [...new Set(lines.filter((l) => l && !l.startsWith("#")))];
-}
 
 /** The JSON object an answer ends with, with or without a code fence around it. */
 export function parseAnswer(text: string): Record<string, unknown> {
@@ -170,14 +160,13 @@ ${JSON.stringify(task.answerSchema)}`,
     }
   }
 
-  /** One round for the person whose token `api` uses. */
-  return async function run(api: Client) {
-    // A personal token always gets its own person's.
-    const { decision, prioritization } = await api.call<{ decision: PersonDelegate; prioritization: PersonDelegate }>("get_delegates");
-    const queue = async () => (await api.call<{ items: (QueueItem & { artifact: Artifact })[] }>("get_queue", { personId: decision.personId, limit: 500 })).items;
+  /** One round for a person. */
+  return async function run(api: Client, personId: string) {
+    const { decision, prioritization } = await api.call<{ decision: PersonDelegate; prioritization: PersonDelegate }>("get_delegates", { personId });
+    const queue = async () => (await api.call<{ items: (QueueItem & { artifact: Artifact })[] }>("get_queue", { personId, limit: 500 })).items;
     if (decision.enabled) {
       // Also what was waiting before it was turned on or changed.
-      const runs = await api.call<DelegateRun[]>("list_delegate_history", { kind: "decision", what: "runs", limit: 500 });
+      const runs = await api.call<DelegateRun[]>("list_delegate_history", { personId, kind: "decision", what: "runs", limit: 500 });
       const seen = new Set(runs.filter((r) => r.version === decision.version).map((r) => r.subject.id));
       for (const item of (await queue()).filter((i) => i.state === "delegate_pending" || !seen.has(i.artifactId))) {
         // The person may have decided, or changed the delegate, while it was looking.
@@ -188,32 +177,34 @@ ${JSON.stringify(task.answerSchema)}`,
   };
 }
 
-/** Look after everyone's delegates. Tokens are read each time, so adding one needs no restart. */
-export function startDelegates(run: (api: Client) => Promise<void>, connect: (token: string) => Client, tokens: () => string[], pollMs: number) {
-  const clients = new Map<string, Client>();
+/** Look after the delegates of everyone in the workspace. */
+export function startDelegates(run: (api: Client, personId: string) => Promise<void>, connect: (token: string) => Client, readToken: () => string | undefined, pollMs: number) {
+  let client: { token: string; api: Client } | undefined;
   const busy = new Set<string>();
   const said = new Map<string, string>();
+  /** Say what is wrong once, not on every poll. */
   const report = (who: string, e?: unknown) => {
     const message = e === undefined ? "" : messageOf(e);
     if (message && said.get(who) !== message) log(message);
     said.set(who, message);
   };
 
-  const tick = () => {
-    let current: string[];
+  const tick = async () => {
     try {
-      current = tokens();
+      const token = readToken();
+      if (!token) throw new Error("not running: there is no delegate token on this machine. The workspace server writes one next to its database when it starts, unless it runs delegates with its own model");
+      if (client?.token !== token) client = { token, api: connect(token) };
+      const { api } = client;
+      for (const { id, active } of await api.call<Person[]>("list_people")) {
+        if (!active || busy.has(id)) continue;
+        busy.add(id);
+        run(api, id)
+          .then(() => report(id), (e) => report(id, e))
+          .finally(() => busy.delete(id));
+      }
       report("");
     } catch (e) {
-      return report("", e);
-    }
-    for (const token of current) {
-      if (busy.has(token)) continue;
-      busy.add(token);
-      if (!clients.has(token)) clients.set(token, connect(token));
-      run(clients.get(token)!)
-        .then(() => report(token), (e) => report(token, e))
-        .finally(() => busy.delete(token));
+      report("", e);
     }
   };
   tick();

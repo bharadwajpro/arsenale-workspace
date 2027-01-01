@@ -3,8 +3,9 @@ import { useState } from "react";
 import { api, useData } from "./api";
 import { ago, Chip, CopyField, ErrorNote, FormCard, fullDate, Loading, NewPassword, useAction } from "./ui";
 
+/** The kinds people can create. */
 type Kind = "agent" | "personal";
-type Token = { id: string; name: string; kind: Kind; createdAt: string; lastUsedAt: string | null };
+type Token = { id: string; name: string; kind: Kind | "delegate"; createdAt: string; lastUsedAt: string | null };
 
 const KINDS: [Kind, string, string][] = [
   ["personal", "Personal", "For an MCP client you use yourself, like Claude Code. It acts as you."],
@@ -46,7 +47,7 @@ function Tokens() {
       <section className="card">
         <h3>Tokens</h3>
         <p className="muted">
-          Agents and MCP clients connect to <code>{url}</code> with a token. Everyone here sees agent tokens; only you see your personal ones.
+          Agents and MCP clients connect to <code>{url}</code> with a token. Everyone here sees agent and delegate tokens; only you see your personal ones.
         </p>
         {!list.data ? (
           <Loading error={list.error} />

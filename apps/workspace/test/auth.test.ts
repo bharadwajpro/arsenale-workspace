@@ -314,6 +314,13 @@ describe("on disk", () => {
     rmSync(file);
     await auth.ensureTokenFile(file);
     expect(auth.tokenCaller(readFileSync(file, "utf8").trim())).toEqual({ kind: "agent" });
+
+    // The one for delegates is another kind, and one can't stand in for the other.
+    expect(await auth.ensureTokenFile(file, "delegate")).toContain("not valid");
+    const delegate = path(dir, "delegate-token");
+    await auth.ensureTokenFile(delegate, "delegate");
+    expect(auth.tokenCaller(readFileSync(delegate, "utf8").trim())).toEqual({ kind: "delegate" });
+    expect(await auth.ensureTokenFile(delegate, "delegate")).toBeUndefined();
     auth.close();
   });
 

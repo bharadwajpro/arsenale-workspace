@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Arsenale } from "../src/arsenale";
-import { readToken } from "../src/token";
+import { readDelegateToken, readToken } from "../src/token";
 
 let dir: string;
 beforeAll(() => {
@@ -33,4 +33,11 @@ test("the client sends the token, and says what to do when it is refused", async
   await expect(new Arsenale(`${server.url}mcp`, "secret").call("list_agents")).rejects.toThrow(/refused the token.*Settings/);
   expect(seen[0]).toBe("Bearer secret");
   server.stop(true);
+});
+
+test("the delegate token comes from its file, and may be missing", () => {
+  const ARSENALE_DB = join(dir, "workspace.db");
+  expect(readDelegateToken({ ARSENALE_DB })).toBeUndefined();
+  writeFileSync(join(dir, "delegate-token"), "for-delegates\n");
+  expect(readDelegateToken({ ARSENALE_DB })).toBe("for-delegates");
 });

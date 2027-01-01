@@ -20,7 +20,7 @@ export type ArtifactInput = {
 /** The workspace didn't accept the token. */
 export class TokenRefused extends Error {
   constructor(url: string) {
-    super(`${url} refused the token. It may have been revoked. For an agent: create an agent token in the workspace under Settings and set ARSENALE_TOKEN, or delete the server's agent-token file and restart the server. For a delegate: put a new personal token in the delegate-tokens file`);
+    super(`${url} refused the token. It may have been revoked. For an agent: create an agent token in the workspace under Settings and set ARSENALE_TOKEN, or delete the server's agent-token file and restart the server. For delegates: delete its delegate-token file and restart the server`);
   }
 }
 

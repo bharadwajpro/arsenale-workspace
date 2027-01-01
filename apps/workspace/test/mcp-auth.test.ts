@@ -149,6 +149,49 @@ describe("personal token", () => {
   });
 });
 
+describe("delegate token", () => {
+  let token: string;
+  beforeEach(async () => {
+    token = (await w.auth.createToken("delegate", "delegates", null)).token;
+  });
+  const waiting = async () => {
+    await w.engine.registerAgent(SYSTEM, { id: "worker", name: "Worker" });
+    await w.engine.updateDelegate({ type: "person", id: ada.id }, ada.id, "decision", { enabled: true, instructions: "Approve good work", limits: { mayReject: true } });
+    const p = await w.engine.createProposal({ type: "person", id: ada.id }, { kind: "research", title: "Q" });
+    const art = await w.engine.submitArtifact({ type: "agent", id: "worker" }, p.id, { kind: "report", title: "A", risk: "low", content: { format: "text", body: "a" } });
+    return { art, item: (await w.engine.queue(ada.id)).items[0]! };
+  };
+
+  test("recommends, but can't approve or reject", async () => {
+    const { art, item } = await waiting();
+    const task = (await call(token, "get_delegate_task", { kind: "decision", queueItemId: item.id })).out;
+    expect(task.prompt).toContain("Approve good work");
+    const answer = (judgement: unknown, kind: unknown = "decision") => call(token, "submit_delegate_answer", { kind, version: task.version, queueItemId: item.id, judgement });
+    for (const verdict of ["approve", "reject", undefined, ["defer"]]) expect((await answer({ verdict, confidence: 1, rationale: "sure" })).refused).toContain("only recommend");
+    expect((await answer(undefined)).refused).toContain("only recommend");
+    expect((await answer({ verdict: "approve", confidence: 1, rationale: "sure" }, undefined)).refused).toContain("only recommend");
+    expect((await answer({ verdict: "approve", confidence: 1, rationale: "sure" }, "prioritization")).error).toBeString();
+    expect(await w.engine.listReviews(art.id)).toEqual([]);
+
+    expect((await answer({ verdict: "defer", confidence: 1, rationale: "It recommends approving." })).out.outcome).toBe("defer");
+    expect((await w.engine.getArtifact(art.id)).status).toBe("in_review");
+  });
+
+  test("does nothing else", async () => {
+    const { art } = await waiting();
+    const reads = [...TOOLS].filter(([, use]) => use === "read").map(([t]) => t);
+    const allowed = new Set([...reads, "get_delegates", "list_delegate_history", "get_delegate_task", "submit_delegate_answer"]);
+    for (const tool of TOOLS.keys()) if (!allowed.has(tool)) expect((await call(token, tool, { id: art.id, personId: ada.id, as: `person:${ada.id}` })).refused).toContain("can't use");
+    const prompt = (await (await post(token, { jsonrpc: "2.0", id: 1, method: "prompts/get", params: { name: "prioritization-delegate", arguments: { personId: ada.id } } })).json()) as any;
+    expect(prompt.error.message).toContain("can't use");
+  });
+
+  test("isn't for a server that runs delegates itself", async () => {
+    (w.engine as { providers?: unknown }).providers = {};
+    expect((await call(token, "list_people")).refused).toContain("its own model");
+  });
+});
+
 describe("JSON-RPC", () => {
   test("one refused message stops the whole batch", async () => {
     const ok = message("propose", { kind: "research", title: "Fine", as: "agent:worker" }, 1);
