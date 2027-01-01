@@ -58,12 +58,14 @@ To run one agent: `AGENTS=researcher bun agents`.
 ### Projects
 
 Under Projects, give each project a name and its directory on this machine, then pick it when you
-propose. Agents only ever work in directories added there.
+propose. Type the path, or use Browse to pick the directory from a tree. Agents only ever work in
+directories added there.
 
 - **An existing directory** needs a git repository with a GitHub remote named `origin` for the
   builder. The researcher can read any directory.
-- **A new directory:** tick "Create this directory", then make a "New project" proposal. The builder
-  creates the directory and a private GitHub repository for it.
+- **A new directory:** tick "Create this directory", or pick where it goes under Browse and choose
+  "Start a new directory". Then make a "New project" proposal. The builder creates the directory and
+  a private GitHub repository for it.
 
 The builder works on a branch in the directory itself, and switches back to your branch when it's
 done. If you have uncommitted changes there, it tells you and waits until you commit or stash them.

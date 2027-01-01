@@ -9,7 +9,7 @@ import { EngineError, type Engine } from "@arsenale/server";
 import { BUILTIN_ARTIFACT_KINDS, DelegateUpdate, type Artifact, type DelegateKind, type Event, type Person, type Proposal } from "@arsenale/spec";
 import { activePerson, hashPassword, SESSION_DAYS, type Auth } from "./auth";
 import { clientAddress, HttpError, isHttps, readText, sameOrigin } from "./http";
-import type { Projects } from "./projects";
+import { listDirectories, type Projects } from "./projects";
 
 const STATUS: Record<EngineError["code"], number> = { invalid: 400, forbidden: 403, not_found: 404, conflict: 409 };
 
@@ -272,6 +272,7 @@ export function createApi(engine: Engine, auth: Auth, projects: Projects) {
     // ── Projects ──
     ["GET", /^\/api\/projects$/, async () => projects.list()],
     ["POST", /^\/api\/projects$/, async ({ req }) => projects.add(await body(req))],
+    ["GET", /^\/api\/directories$/, async ({ req }) => listDirectories(new URL(req.url).searchParams.get("path") ?? "~")],
     [
       "DELETE",
       /^\/api\/projects\/([^/]+)$/,

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { workspace } from "./helpers";
@@ -34,4 +34,33 @@ test("directories that don't name one project are refused, and so is anyone not 
   expect((await w.call("POST", "/api/projects", { as, body: { ...create, name: "f", directory: file } })).status).toBe(400);
   expect((await w.call("GET", "/api/projects")).status).toBe(401);
   expect((await w.call("POST", "/api/projects", { body: { name: "x", directory: tmpdir() } })).status).toBe(401);
+});
+
+test("browsing lists the directories inside one, and nothing else", async () => {
+  const w = await workspace();
+  const { as } = await w.setup();
+  const dir = mkdtempSync(join(tmpdir(), "arsenale-browse-"));
+  for (const d of ["web app/.git", "api/src", ".hidden"]) mkdirSync(join(dir, d), { recursive: true });
+  writeFileSync(join(dir, "notes.txt"), "");
+  symlinkSync(join(dir, "api"), join(dir, "link"));
+  symlinkSync(join(dir, "notes.txt"), join(dir, "link-to-file"));
+  symlinkSync(join(dir, "gone"), join(dir, "broken"));
+  const browse = (path: string) => w.call("GET", `/api/directories?path=${encodeURIComponent(path)}`, { as });
+
+  expect((await browse(`${dir}/`)).data).toEqual({
+    path: dir,
+    parent: tmpdir(),
+    directories: [
+      { name: "api", path: join(dir, "api"), git: false },
+      { name: "link", path: join(dir, "link"), git: false },
+      { name: "web app", path: join(dir, "web app"), git: true },
+    ],
+  });
+  expect((await browse(join(dir, "api/src"))).data.directories).toEqual([]);
+  expect((await browse("/")).data.parent).toBeNull();
+  expect((await w.call("GET", "/api/directories", { as })).data.path).toBe(homedir());
+
+  expect((await browse(join(dir, "gone"))).status).toBe(404);
+  for (const path of ["", "relative/path", join(dir, "notes.txt"), "/nul\0byte"]) expect((await browse(path)).status).toBe(400);
+  expect((await w.call("GET", `/api/directories?path=${encodeURIComponent(dir)}`)).status).toBe(401);
 });

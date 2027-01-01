@@ -4,13 +4,47 @@
  * proposal carries only the name (in `systems`), so it can't send an agent to any other directory.
  */
 import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join, parse, resolve } from "node:path";
+import { dirname, isAbsolute, join, parse, resolve } from "node:path";
 import { HttpError } from "./http";
 
 export type Project = { name: string; directory: string };
 
+/** What is inside a directory, for picking one. Only other directories: nothing else can be a project. */
+export type Listing = { path: string; parent: string | null; directories: { name: string; path: string; git: boolean }[] };
+
 const invalid = (message: string) => new HttpError(400, "invalid", message);
+
+/** The full path of a directory as a person types it, where `~` is the home directory. */
+function fullPath(input: unknown): string {
+  const given = typeof input === "string" ? input.trim() : "";
+  const path = given === "~" || given.startsWith("~/") ? join(homedir(), given.slice(1)) : given;
+  if (!isAbsolute(path)) throw invalid("give the directory's full path, like ~/Projects/my-app");
+  return resolve(path);
+}
+
+/** The directories inside one, by name. Hidden ones are left out; their path can still be typed. */
+export async function listDirectories(input: unknown): Promise<Listing> {
+  const path = fullPath(input);
+  const entries = await readdir(path, { withFileTypes: true }).catch((e: NodeJS.ErrnoException) => {
+    if (e.code === "ENOENT") throw new HttpError(404, "not_found", `there is no directory ${path} on the server's machine`);
+    if (e.code === "ENOTDIR") throw invalid(`${path} is not a directory`);
+    if (e.code === "EACCES" || e.code === "EPERM") throw new HttpError(403, "forbidden", `the server isn't allowed to read ${path}`);
+    throw invalid(`can't read ${path}`);
+  });
+  const exists = (p: string) => stat(p).catch(() => undefined);
+  const found = await Promise.all(
+    entries.map(async (e) => {
+      if (e.name.startsWith(".") || !(e.isDirectory() || e.isSymbolicLink())) return [];
+      const full = join(path, e.name);
+      if (e.isSymbolicLink() && !(await exists(full))?.isDirectory()) return [];
+      return [{ name: e.name, path: full, git: !!(await exists(join(full, ".git"))) }];
+    }),
+  );
+  const parent = dirname(path);
+  return { path, parent: parent === path ? null : parent, directories: found.flat().sort((a, b) => a.name.localeCompare(b.name)) };
+}
 
 export class Projects {
   constructor(private path: string) {}
@@ -27,10 +61,7 @@ export class Projects {
   add(input: { name?: unknown; directory?: unknown; create?: unknown }): Project {
     const name = typeof input.name === "string" ? input.name.trim() : "";
     if (!name || name.length > 100) throw invalid("a project needs a name of at most 100 characters");
-    const given = typeof input.directory === "string" ? input.directory.trim() : "";
-    const path = given === "~" || given.startsWith("~/") ? join(homedir(), given.slice(1)) : given;
-    if (!isAbsolute(path)) throw invalid("give the directory's full path, like ~/Projects/my-app");
-    const directory = resolve(path);
+    const directory = fullPath(input.directory);
     if (directory === homedir() || directory === parse(directory).root) throw invalid("that directory holds more than one project; pick the project's own");
     const found = statSync(directory, { throwIfNoEntry: false });
     if (found && !found.isDirectory()) throw invalid(`${directory} is not a directory`);
