@@ -595,12 +595,14 @@ function ArtifactContent({ a }: { a: Artifact }) {
 
 function ArtifactPage({ id, names, me }: { id: string; names: Names; me: Person }) {
   const d = useData<{ artifact: Artifact; proposal: Proposal; reviews: Review[]; revisions: Artifact[]; activity: Event[] }>(`/api/artifacts/${id}`);
+  const queue = useData<{ items: QueueEntry[] }>("/api/queue?include=open");
   const [comment, setComment] = useState("");
   const { busy, error, run } = useAction();
   useEffect(() => setComment(""), [id]);
   if (!d.data) return <Loading error={d.error} />;
   const { artifact: a, proposal: p, reviews, revisions } = d.data;
   const r = a.review;
+  const waiting = queue.data?.items.find((i) => i.artifactId === id);
   const myReviews = reviews.filter((v) => (v.actor.type === "person" && v.actor.id === me.id) || (v.actor.type === "delegate" && v.actor.personId === me.id));
 
   const review = (verdict: "approve" | "reject") => run(() => api("POST", `/api/artifacts/${id}/review`, { verdict, comment: comment.trim() || undefined })).then((ok) => ok && setComment(""));
@@ -665,6 +667,12 @@ function ArtifactPage({ id, names, me }: { id: string; names: Names; me: Person 
           {a.status === "in_review" && (
             <section className="card review-box">
               <h3>Your decision</h3>
+              {waiting?.state === "delegate_pending" && <p className="muted small">Your delegate hasn't looked at this yet. You don't have to wait for it.</p>}
+              {waiting?.deferredBecause && (
+                <p>
+                  <span className="label">Your delegate left this for you</span> {waiting.deferredBecause}
+                </p>
+              )}
               {myReviews.length > 0 && <p className="muted small">You (or your delegate) already reviewed this. A new verdict replaces the earlier one.</p>}
               <textarea rows={3} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Comment. Required to request changes: tell the agent what to change." />
               {error && <div className="error">{error}</div>}

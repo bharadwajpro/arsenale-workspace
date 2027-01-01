@@ -7,7 +7,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { confine } from "./confine";
 import { sh } from "./sh";
 
@@ -18,9 +18,13 @@ export type Job = {
   label: string;
   cwd: string;
   prompt: string;
+  /** Material for the job, by file name. Claude Code is told where it is. Use it for what is long or private: others can see the prompt. */
+  files?: Record<string, string>;
   /** Tools Claude Code may use without asking, and ones it may not use at all. */
   allow: string[];
   deny?: string[];
+  /** The only built-in tools it gets. Unset gives it all but the denied ones. */
+  tools?: string[];
   model?: string;
   /** Called at most once, when Claude Code seems to need someone to answer something in the tab. */
   onAttention?: (message: string) => Promise<void>;
@@ -100,8 +104,11 @@ export function rex(opts: RexOptions = {}): Terminal {
       if (!tab) {
         rmSync(dir, { recursive: true, force: true });
         mkdirSync(dir, { recursive: true, mode: 0o700 });
+        const given = Object.keys(job.files ?? {}).map((name) => join(dir, "files", name));
+        if (given.length) mkdirSync(join(dir, "files"));
+        for (const file of given) writeFileSync(file, job.files![basename(file)]!);
         const settings = {
-          ...confine(job, cache),
+          ...confine({ ...job, read: given.length ? [join(dir, "files")] : [] }, cache),
           hooks: {
             SessionStart: save(files.started),
             Stop: save(files.stop),
@@ -111,7 +118,7 @@ export function rex(opts: RexOptions = {}): Terminal {
         };
         writeFileSync(files.settings, JSON.stringify(settings));
         // No MCP servers: the person's own (mail, calendar, …) are no business of a proposal.
-        const command = ["claude", "--strict-mcp-config", "--settings", files.settings, ...(job.model ? ["--model", job.model] : []), "--", job.prompt];
+        const command = ["claude", "--strict-mcp-config", "--settings", files.settings, ...(job.tools ? ["--tools", job.tools.join(",")] : []), ...(job.model ? ["--model", job.model] : []), "--", given.length ? `${job.prompt}\n\nYour files:\n${given.map((f) => `- ${f}`).join("\n")}` : job.prompt];
         tab = { windowId: await open(job, command), at: Date.now() };
         writeFileSync(files.tab, JSON.stringify(tab));
       }

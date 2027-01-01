@@ -25,7 +25,7 @@ export function DelegatesPage({ hasModel }: { hasModel: boolean }) {
       </header>
       {!hasModel && (
         <div className="notice page-notice">
-          This server has no model configured, so delegates run only when an MCP client connected as you, like Claude Code, runs them. Until then, everything waits for you.
+          The agents on the server machine run your delegates, as Claude Code in a Rex tab. There, the decision delegate only recommends, and you decide. While the agents aren't running, everything waits for you.
         </div>
       )}
       {!d.data ? (

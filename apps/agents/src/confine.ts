@@ -30,7 +30,7 @@ function toolchains(home: string) {
   return { read: [...new Set(paths)].filter((p) => existsSync(p)), bins: [...new Set(bins)] };
 }
 
-export function confine(job: { cwd: string; allow: string[]; deny?: string[] }, cache: string) {
+export function confine(job: { cwd: string; allow: string[]; deny?: string[]; read?: string[] }, cache: string) {
   // Claude Code can't keep shell commands from reading elsewhere when the path looks like a pattern.
   if (/[*?[\]{}]/.test(job.cwd)) throw new Error(`agents can't be confined to a directory with any of * ? [ ] { } in its path: ${job.cwd}`);
   const caches = { BUN_INSTALL_CACHE_DIR: "bun", npm_config_cache: "npm", YARN_CACHE_FOLDER: "yarn", UV_CACHE_DIR: "uv", PIP_CACHE_DIR: "pip", CARGO_HOME: "cargo", GOMODCACHE: "gomod", GOCACHE: "go" };
@@ -44,6 +44,7 @@ export function confine(job: { cwd: string; allow: string[]; deny?: string[] }, 
       blockReadsOutsideWorkingDirectories: true,
       allow: job.allow,
       deny: job.deny ?? [],
+      additionalDirectories: job.read ?? [],
     },
     sandbox: {
       enabled: true,
