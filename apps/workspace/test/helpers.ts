@@ -1,7 +1,11 @@
 import { DEFAULTS_DIR, Engine, seedDefaults, SqliteStorage } from "@arsenale/server";
 import type { Person } from "@arsenale/spec";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
 import { createApi } from "../src/api";
 import { Auth } from "../src/auth";
+import { Projects } from "../src/projects";
 
 export const PASSWORD = "correct horse";
 export const SYSTEM = { type: "system" } as const;
@@ -11,7 +15,7 @@ export async function workspace() {
   const engine = new Engine({ storage: new SqliteStorage(":memory:") });
   await seedDefaults(engine, DEFAULTS_DIR);
   const auth = new Auth(":memory:", () => clock.now);
-  const handle = createApi(engine, auth);
+  const handle = createApi(engine, auth, new Projects(path.join(mkdtempSync(path.join(tmpdir(), "arsenale-test-")), "projects.json")));
 
   /** Call the API. `as` is a session cookie, as `cookieOf` and `join` return it. */
   const call = async <T = any>(method: string, path: string, opts: { as?: string; body?: unknown; headers?: Record<string, string>; peer?: string } = {}) => {

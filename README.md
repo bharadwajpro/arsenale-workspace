@@ -22,11 +22,13 @@ Person ──proposes──▶ Proposal ──agent picks it up──▶ Artifac
 - **Your delegates.** Each person can let a decision delegate review routine work for them, and a
   prioritization delegate order what's waiting, by their own instructions and limits.
 - **Two agents** to start with:
-  - **Researcher** answers `research` proposals with a sourced report, using Claude on the
-    Anthropic API with web search.
+  - **Researcher** answers `research` proposals with a sourced report, using Claude Code with web
+    search. It can read the project's code, but not change it.
   - **Builder** turns `improvement` and `new_project` proposals into GitHub pull requests,
-    using Claude Code in a clone of the repository. Your comments on a rejected pull request go
+    using Claude Code in the project's directory. Your comments on a rejected pull request go
     back to Claude Code on the same branch. Approving it merges it.
+- **Work you can watch.** Each job runs Claude Code in its own terminal tab in
+  [Rex](https://superlogical.com), and the tab closes when the job is done.
 
 The review rules come from Arsenale: the review policy decides who has to decide, each person's
 decision delegate can decide routine items for them, and whatever is left waits on the person.
@@ -42,17 +44,37 @@ bun install
 bun start                 # http://localhost:4320
 ```
 
-Open the page, set up your sign-in, and propose something. Then, in another terminal, start the
-agents:
+Open the page, set up your sign-in, add a project, and propose something. Then, in another
+terminal, start the agents. They need a running [Rex](https://superlogical.com) server:
 
 ```sh
-ant auth login            # or set ANTHROPIC_API_KEY: for the researcher
 gh auth login             # for the builder
-claude                    # sign in to Claude Code once: for the builder
+claude                    # sign in to Claude Code once
 bun agents
 ```
 
 To run one agent: `AGENTS=researcher bun agents`.
+
+### Projects
+
+Under Projects, give each project a name and its directory on this machine, then pick it when you
+propose. Agents only ever work in directories added there.
+
+- **An existing directory** needs a git repository with a GitHub remote named `origin` for the
+  builder. The researcher can read any directory.
+- **A new directory:** tick "Create this directory", then make a "New project" proposal. The builder
+  creates the directory and a private GitHub repository for it.
+
+The builder works on a branch in the directory itself, and switches back to your branch when it's
+done. If you have uncommitted changes there, it tells you and waits until you commit or stash them.
+Don't edit files in the directory while it works: everything in it goes into its commit.
+
+### Watching the agents
+
+The tabs open in a Rex session called `arsenale`, without taking your focus. You can type in them
+like in any Claude Code session. If Claude Code needs an answer, such as whether you trust a folder
+it hasn't seen before, the agent says so on the proposal. When a job fails, its tab is closed too,
+and the note on the proposal has the command that reopens the conversation.
 
 ### Signing in
 
@@ -99,15 +121,33 @@ file and restart the server to get a new one. On another machine, set `ARSENALE_
 | `ARSENALE_TOKEN` | the token in `ARSENALE_TOKEN_FILE` | Agent token the agents connect with |
 | `ARSENALE_TOKEN_FILE` | `agent-token` next to the database | Where the agents read their token |
 | `AGENTS` | `researcher,builder` | Which agents to run |
-| `RESEARCHER_MODEL` | `claude-opus-5-5` | Model for research |
+| `ARSENALE_PROJECTS` | `projects.json` next to the database | Where the agents read the projects and their directories |
+| `REX_SESSION_NAME` | `arsenale` | Rex session the agents open their tabs in |
+| `RESEARCHER_MODEL` | Claude Code's default | Model for research |
 | `BUILDER_MODEL` | Claude Code's default | Model for the builder |
-| `BUILDER_CREATE_REPOS` | `false` | Let the builder create a private repo for a new project |
+| `BUILDER_CREATE_REPOS` | `true` | Let the builder create a private repo for a new project |
 | `BUILDER_MERGE_ON_APPROVAL` | `true` | Merge a pull request when it's approved |
 
-The builder runs Claude Code with file edits and shell commands allowed, inside its own clone
-under `~/.arsenale/agents/builder`. It can't commit, push or use `gh` itself; the builder does
-those after Claude Code finishes. Run it on a machine and GitHub account you're comfortable
-giving that access.
+### What the agents can reach
+
+Claude Code is confined to the project's directory. On Linux this needs `bubblewrap` and `socat`;
+without a working sandbox the agents refuse to run.
+
+- **Shell commands** (builder only) run in
+  [Claude Code's sandbox](https://code.claude.com/docs/en/sandboxing). They can write only to the
+  directory, a temporary folder and a download cache in `~/.arsenale/agents/cache`. In your home
+  directory they can read only the project and installed toolchains. They can connect only to package
+  registries. To allow another host, add it to `sandbox.network.allowedDomains` in
+  `~/.claude/settings.json`.
+- **File tools** can't read or change anything outside the directory either, nor its `.git` and
+  `.claude` folders. Your MCP servers aren't loaded.
+- **Web search and fetch** work for both agents, so what they read in a project could end up in a
+  request to a website.
+
+Claude Code doesn't commit, push or use `gh`. The builder does, outside the sandbox and with your
+sign-in, and without running the repository's git hooks. This guards against mistakes more than
+against a determined attacker: review a pull request before you run its code yourself, and remember
+that everyone who can sign in can add projects and propose work on them.
 
 ## Layout
 
@@ -116,8 +156,11 @@ apps/workspace/     Server and the web UI
   src/api.ts          JSON API for the web UI
   src/auth.ts         Passwords, sessions, invite links and tokens
   src/mcp-auth.ts     What each kind of token may do on /mcp
+  src/projects.ts     Projects and their directories
   src/web/            The web UI, one file per area
 apps/agents/        The researcher, the builder, and the loop they share
+  src/terminal.ts     Runs Claude Code in a Rex tab
+  src/confine.ts      Keeps it inside the project's directory
 vendor/arsenale/    The Arsenale standard and reference engine (git submodule)
 ```
 

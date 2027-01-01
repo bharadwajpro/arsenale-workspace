@@ -6,9 +6,16 @@
  *   its artifact was rejected     → revise with the reviewers' comments, submit a new revision
  *   its artifact was approved     → finish (e.g. merge), complete the proposal
  *   claimed but nothing submitted → (after a crash) do the work again
+ *   it can't start yet (Waiting)  → say so once, and try again on every poll
  */
 import type { Artifact, Proposal } from "@arsenale/spec";
 import type { AgentApi, ArtifactInput } from "./arsenale";
+
+/** Thrown when work can't start until a person does something. It starts by itself once they have. */
+export class Waiting extends Error {}
+
+/** Tell people that the agent needs them while it works. */
+export type Tell = (message: string) => Promise<void>;
 
 export interface Worker {
   id: string;
@@ -16,9 +23,9 @@ export interface Worker {
   description: string;
   handles: string[];
   /** Do the work for a proposal. */
-  work(p: Proposal): Promise<ArtifactInput>;
+  work(p: Proposal, tell: Tell): Promise<ArtifactInput>;
   /** Revise a rejected artifact, given what reviewers asked for. */
-  revise(p: Proposal, rejected: Artifact, feedback: string[]): Promise<ArtifactInput>;
+  revise(p: Proposal, rejected: Artifact, feedback: string[], tell: Tell): Promise<ArtifactInput>;
   /** Finish after approval. Returns the reason recorded when the proposal is completed. */
   finish?(p: Proposal, approved: Artifact): Promise<string | undefined>;
 }
@@ -30,7 +37,27 @@ export function startWorker(worker: Worker, api: AgentApi, pollMs: number) {
   // Proposals this process gave up on, so one failure doesn't loop.
   const failed = new Set<string>();
 
+  // What people were already told, so polling doesn't repeat it.
+  const told = new Set<string>();
+
+  /** Tell people something with a note. Notes are approved by policy, so they block no one. */
+  const tell = async (p: Proposal, message: string) => {
+    if (told.has(`${p.id} ${message}`)) return;
+    told.add(`${p.id} ${message}`);
+    log(worker.id, `waiting on ${p.id}: ${message}`);
+    try {
+      const { artifacts } = await api.proposal(p.id);
+      if (artifacts.some((a) => a.metadata?.waiting && a.summary === message.slice(0, 4000))) return; // before a restart
+      await api.submit(p.id, { kind: "note", title: `${worker.name} is waiting for you`, summary: message.slice(0, 4000), content: { format: "markdown", body: `${message}
+
+${worker.name} goes on by itself after that.` }, risk: "low", metadata: { waiting: true } });
+    } catch (e) {
+      log(worker.id, `could not say what it is waiting for: ${e}`);
+    }
+  };
+
   const fail = async (p: Proposal, step: string, e: unknown) => {
+    if (e instanceof Waiting) return tell(p, e.message);
     failed.add(p.id);
     const message = e instanceof Error ? e.message : String(e);
     log(worker.id, `${step} failed on ${p.id}: ${message}`);
@@ -52,10 +79,10 @@ export function startWorker(worker: Worker, api: AgentApi, pollMs: number) {
       if (failed.has(p.id)) continue;
       const { artifacts } = await api.proposal(p.id);
       const work = artifacts.filter((a) => a.kind !== "note" && a.status !== "withdrawn");
-      if (!artifacts.length) {
-        log(worker.id, `resuming ${p.id}: ${p.title}`);
-        await submitWork(p);
-        return;
+      if (artifacts.every((a) => a.metadata?.waiting)) {
+        if (![...told].some((t) => t.startsWith(p.id))) log(worker.id, `resuming ${p.id}: ${p.title}`);
+        if (await submitWork(p)) return;
+        continue;
       }
       const latest = work.sort((a, b) => b.revision - a.revision || b.createdAt.localeCompare(a.createdAt))[0];
       if (!latest) continue;
@@ -64,10 +91,11 @@ export function startWorker(worker: Worker, api: AgentApi, pollMs: number) {
         const feedback = [full.resolution?.comment, ...full.reviews.filter((r) => r.verdict === "reject").map((r) => r.comment)].filter((c): c is string => !!c?.trim());
         log(worker.id, `revising ${latest.id} (revision ${latest.revision}) on ${p.id}`);
         try {
-          const input = await worker.revise(p, latest, [...new Set(feedback)]);
+          const input = await worker.revise(p, latest, [...new Set(feedback)], (m) => tell(p, m));
           await api.submit(p.id, { ...input, supersedes: latest.id });
         } catch (e) {
           await fail(p, "revise its work", e);
+          if (e instanceof Waiting) continue;
         }
         return;
       }
@@ -78,6 +106,7 @@ export function startWorker(worker: Worker, api: AgentApi, pollMs: number) {
           log(worker.id, `completed ${p.id}`);
         } catch (e) {
           await fail(p, "finish after approval", e);
+          if (e instanceof Waiting) continue;
         }
         return;
       }
@@ -92,14 +121,17 @@ export function startWorker(worker: Worker, api: AgentApi, pollMs: number) {
     await submitWork(next);
   };
 
-  const submitWork = async (p: Proposal) => {
+  /** False if it has to wait. */
+  const submitWork = async (p: Proposal): Promise<boolean> => {
     try {
-      const input = await worker.work(p);
+      const input = await worker.work(p, (m) => tell(p, m));
       const art = await api.submit(p.id, input);
       log(worker.id, `submitted ${art.id} for ${p.id} (${art.status})`);
     } catch (e) {
       await fail(p, "do the work", e);
+      if (e instanceof Waiting) return false;
     }
+    return true;
   };
 
   const tick = async () => {

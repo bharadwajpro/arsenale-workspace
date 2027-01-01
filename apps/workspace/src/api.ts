@@ -9,6 +9,7 @@ import { EngineError, type Engine } from "@arsenale/server";
 import { BUILTIN_ARTIFACT_KINDS, DelegateUpdate, type Artifact, type DelegateKind, type Event, type Person, type Proposal } from "@arsenale/spec";
 import { activePerson, hashPassword, SESSION_DAYS, type Auth } from "./auth";
 import { clientAddress, HttpError, isHttps, readText, sameOrigin } from "./http";
+import type { Projects } from "./projects";
 
 const STATUS: Record<EngineError["code"], number> = { invalid: 400, forbidden: 403, not_found: 404, conflict: 409 };
 
@@ -48,7 +49,7 @@ const cookie = (req: Request, value: string, maxAge: number) => ({
 
 type PersonInput = { name?: unknown; email?: unknown; personaIds?: unknown };
 
-export function createApi(engine: Engine, auth: Auth) {
+export function createApi(engine: Engine, auth: Auth, projects: Projects) {
   /** The signed-in person, or undefined. Being deactivated ends a person's sessions. */
   const signedIn = async (req: Request): Promise<{ me: Person; session: string } | undefined> => {
     const session = sessionId(req);
@@ -265,6 +266,22 @@ export function createApi(engine: Engine, auth: Auth) {
         const person = await engine.getPerson(id!);
         if (!person.active) throw new EngineError("invalid", "that person is not active");
         return { code: await auth.createInvite(person.id) };
+      },
+    ],
+
+    // ── Projects ──
+    ["GET", /^\/api\/projects$/, async () => projects.list()],
+    ["POST", /^\/api\/projects$/, async ({ req }) => projects.add(await body(req))],
+    [
+      "DELETE",
+      /^\/api\/projects\/([^/]+)$/,
+      async (_ctx, [name]) => {
+        let decoded = name!;
+        try {
+          decoded = decodeURIComponent(decoded);
+        } catch {} // not encoded properly: no project has that name
+        projects.remove(decoded);
+        return {};
       },
     ],
 

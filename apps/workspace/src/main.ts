@@ -10,7 +10,7 @@
  *   PORT                  default 4320
  *   HOST                  address to listen on, default 127.0.0.1 (this machine only)
  *   ARSENALE_DB           SQLite file, default ~/.arsenale/workspace.db. A token for the agents on
- *                         this machine is written next to it, to `agent-token`.
+ *                         this machine is written next to it, to `agent-token`, and projects are kept in `projects.json`.
  *   ANTHROPIC_API_KEY     or an `ant auth login` profile, with ARSENALE_LLM=anthropic, lets the
  *                         server run people's delegates with Claude. Without it, delegates wait.
  */
@@ -21,6 +21,7 @@ import { DEFAULTS_DIR, Engine, providersFromEnv, seedDefaults, SqliteStorage } f
 import { createApi } from "./api";
 import { Auth } from "./auth";
 import { createMcpHandler } from "./mcp-auth";
+import { Projects } from "./projects";
 import index from "./web/index.html";
 
 const log = (msg: string) => console.error(`[workspace] ${msg}`);
@@ -40,7 +41,7 @@ const auth = new Auth(dbPath);
 const tokenNote = await auth.ensureTokenFile(join(dirname(dbPath), "agent-token"));
 if (tokenNote) log(tokenNote);
 
-const api = createApi(engine, auth);
+const api = createApi(engine, auth, new Projects(join(dirname(dbPath), "projects.json")));
 const mcp = createMcpHandler(engine, auth);
 
 const server = Bun.serve({

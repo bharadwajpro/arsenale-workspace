@@ -7,31 +7,37 @@
  *   ARSENALE_TOKEN                 agent token for the workspace. Without it, the token the server
  *                                  wrote next to its database (ARSENALE_DB) is used
  *   ARSENALE_TOKEN_FILE            read the token from this file instead
+ *   ARSENALE_PROJECTS              file with the projects and their directories (default: the one the
+ *                                  server keeps next to its database)
+ *   REX_SESSION_NAME               Rex session the agents open their tabs in (default: arsenale)
  *   POLL_SECONDS                   how often each agent looks for work (default 10)
  *
- * Researcher: Claude on the Anthropic API (`ant auth login`, or ANTHROPIC_API_KEY).
- *   RESEARCHER_MODEL               default claude-opus-5-5
- * Builder: Claude Code and GitHub (`claude` and `gh` signed in).
- *   BUILDER_MODEL                  model for Claude Code (default: Claude Code's own)
- *   BUILDER_CREATE_REPOS=true      let it create private repos for new projects
+ * Both run Claude Code (`claude`, signed in) in a tab of the Rex server on this machine (`rex`).
+ * The builder also needs GitHub (`gh` signed in).
+ *   RESEARCHER_MODEL               model for the researcher (default: Claude Code's own)
+ *   BUILDER_MODEL                  model for the builder (default: Claude Code's own)
+ *   BUILDER_CREATE_REPOS=false     don't let it create a private repo for a new project
  *   BUILDER_MERGE_ON_APPROVAL=false  leave approved pull requests for a person to merge
  */
 import { Arsenale } from "./arsenale";
 import { builder } from "./builder";
 import { researcher } from "./researcher";
 import { startWorker, type Worker } from "./runner";
+import { rex } from "./terminal";
 import { readToken } from "./token";
 
 const url = process.env.ARSENALE_URL ?? "http://localhost:4320/mcp";
 const pollMs = Number(process.env.POLL_SECONDS ?? 10) * 1000;
 const wanted = (process.env.AGENTS ?? "researcher,builder").split(",").map((s) => s.trim()).filter(Boolean);
 
+const terminal = rex({ session: process.env.REX_SESSION_NAME });
 const available: Record<string, () => Worker> = {
-  researcher: () => researcher({ model: process.env.RESEARCHER_MODEL }),
+  researcher: () => researcher({ terminal, model: process.env.RESEARCHER_MODEL }),
   builder: () =>
     builder({
+      terminal,
       model: process.env.BUILDER_MODEL,
-      createRepos: process.env.BUILDER_CREATE_REPOS === "true",
+      createRepos: process.env.BUILDER_CREATE_REPOS !== "false",
       mergeOnApproval: process.env.BUILDER_MERGE_ON_APPROVAL !== "false",
     }),
 };

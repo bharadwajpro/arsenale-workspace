@@ -1,128 +1,178 @@
 /**
  * The builder: turns `improvement` and `new_project` proposals into GitHub pull requests.
  *
- * It clones the repository the proposal names (`systems: ["owner/name"]`), lets Claude Code make
- * the change in that clone, commits and pushes a branch, and opens a pull request. The pull
- * request is the artifact people review. A rejection's comments go back to Claude Code on the
- * same branch; an approval merges the pull request.
+ * It works in the project's own directory: it switches to a branch there, lets Claude Code make the
+ * change in a Rex tab, commits, pushes, opens a pull request, and switches back to the branch that
+ * was checked out. It never starts on top of uncommitted changes. The pull request is the artifact
+ * people review. A rejection's comments go back to Claude Code on the same branch; an approval
+ * merges the pull request.
  *
- * Needs `git`, `gh` (signed in) and `claude` (Claude Code, signed in) on the PATH.
+ * Claude Code is confined to the directory (see confine.ts). The git commands here are not, so they
+ * don't run the repository's hooks, which Claude Code may have changed.
+ *
+ * Needs `git`, `gh` (signed in), `claude` (Claude Code, signed in) and `rex` on the PATH.
  */
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename } from "node:path";
 import type { Artifact, Proposal } from "@arsenale/spec";
 import type { ArtifactInput } from "./arsenale";
-import type { Worker } from "./runner";
+import { projectOf, readProjects, type Project } from "./projects";
+import { Waiting, type Tell, type Worker } from "./runner";
+import { sh } from "./sh";
+import type { Terminal } from "./terminal";
 
 export type BuilderOptions = {
-  /** Where clones live. */
-  workdir?: string;
+  terminal: Terminal;
+  projects?: () => Project[];
   /** Model for Claude Code; unset uses Claude Code's default. */
   model?: string;
-  /** Create a private repository for a new project when it doesn't exist. Off by default. */
+  /** Create a private repository for a new project whose directory has none. On by default. */
   createRepos?: boolean;
   /** Merge the pull request when its artifact is approved. On by default. */
   mergeOnApproval?: boolean;
 };
 
-const REPO = /^[\w.-]+\/[\w.-]+$/;
+const PREFIX = "arsenale/";
 
-async function sh(cmd: string[], opts: { cwd?: string; input?: string; timeoutMs?: number } = {}) {
-  // Claude Code runs shell commands in other people's code: keep it away from the workspace token.
-  const { ARSENALE_TOKEN: _, ...env } = process.env;
-  const proc = Bun.spawn(cmd, { cwd: opts.cwd, env, stdin: opts.input === undefined ? "ignore" : new TextEncoder().encode(opts.input), stdout: "pipe", stderr: "pipe" });
-  const timer = opts.timeoutMs ? setTimeout(() => proc.kill(), opts.timeoutMs) : undefined;
-  const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  clearTimeout(timer);
-  if (code !== 0) throw new Error(`${cmd.slice(0, 3).join(" ")} failed (exit ${code}): ${(stderr || stdout).trim().slice(-2000)}`);
-  return stdout.trim();
-}
+/** The directory is in a state where running git could run something Claude Code put there. */
+class Unsafe extends Error {}
 
-export function builder(opts: BuilderOptions = {}): Worker {
-  const root = opts.workdir ?? join(homedir(), ".arsenale", "agents", "builder");
+// The sandbox stops these too; being told no right away saves Claude Code from trying.
+const DENY = ["push", "commit", "checkout", "switch", "stash", "reset", "clean"].map((c) => `Bash(git ${c}:*)`).concat("Bash(gh:*)");
+
+export function builder(opts: BuilderOptions): Worker {
   const mergeOnApproval = opts.mergeOnApproval ?? true;
+  const createRepos = opts.createRepos ?? true;
+  const projects = opts.projects ?? readProjects;
+  const gitIn = (dir: string) => (...args: string[]) => sh(["git", "-c", "core.hooksPath=/dev/null", ...args], { cwd: dir });
+  const branchOf = (p: Proposal) => `${PREFIX}${p.id}`;
 
-  const repoOf = (p: Proposal) => {
-    const repo = p.systems.find((s) => REPO.test(s));
-    if (!repo) throw new Error(`the proposal names no GitHub repository; add one in owner/name form (systems: ${JSON.stringify(p.systems)})`);
-    return repo;
+  const directoryOf = (p: Proposal) => {
+    const project = projectOf(p, projects());
+    if (!project) throw new Error(`the proposal names no project this workspace knows (${p.systems.join(", ") || "none given"}). Add it under Projects, with its directory`);
+    if (!existsSync(project.directory)) {
+      if (p.kind !== "new_project") throw new Error(`the directory of ${project.name} doesn't exist on this machine: ${project.directory}. A "New project" proposal creates it`);
+      if (!createRepos) throw new Error("starting a new project needs a new GitHub repository, and BUILDER_CREATE_REPOS=false stops the builder from creating one");
+      mkdirSync(project.directory, { recursive: true });
+    }
+    return project.directory;
   };
-  const branchOf = (p: Proposal) => `arsenale/${p.id}`;
 
-  async function ensureRepo(p: Proposal, repo: string) {
-    const exists = await sh(["gh", "repo", "view", repo, "--json", "name"]).then(
+  /** The directory's GitHub repository, created first if it's a new project and that is allowed. */
+  async function ensureRepo(p: Proposal, dir: string) {
+    const git = gitIn(dir);
+    const has = (...args: string[]) => git(...args).then(
       () => true,
       () => false,
     );
-    if (exists) return;
-    if (p.kind !== "new_project" || !opts.createRepos) {
-      throw new Error(`repository ${repo} was not found, or this machine's gh account can't see it${p.kind === "new_project" ? " (set BUILDER_CREATE_REPOS=true to let the builder create it)" : ""}`);
+    if (!(await has("remote", "get-url", "origin"))) {
+      if (p.kind !== "new_project" || !createRepos) {
+        throw new Error(`${dir} has no git repository with a GitHub remote named origin${p.kind === "new_project" ? " (BUILDER_CREATE_REPOS=false stops the builder from creating one)" : ""}`);
+      }
+      if (!(await has("rev-parse", "--git-dir"))) await git("init", "-q", "-b", "main");
+      if (!(await has("rev-parse", "HEAD"))) await git("-c", "user.name=Arsenale Builder", "-c", "user.email=builder@arsenale.invalid", "commit", "-q", "--allow-empty", "-m", "Start the project");
+      await sh(["gh", "repo", "create", basename(dir), "--private", "--source", dir, "--remote", "origin", "--push", "--description", p.title.slice(0, 300)]);
     }
-    await sh(["gh", "repo", "create", repo, "--private", "--add-readme", "--description", p.title.slice(0, 300)]);
+    const repo = JSON.parse(await sh(["gh", "repo", "view", "--json", "nameWithOwner,defaultBranchRef"], { cwd: dir })) as { nameWithOwner: string; defaultBranchRef: { name: string } };
+    return { repo: repo.nameWithOwner, base: repo.defaultBranchRef.name };
   }
 
-  /** A fresh clone on the proposal's branch (created, or checked out if it already exists). */
-  async function checkout(p: Proposal, repo: string) {
-    const dir = join(root, p.id);
-    rmSync(dir, { recursive: true, force: true });
-    mkdirSync(root, { recursive: true });
-    await sh(["gh", "repo", "clone", repo, dir, "--", "--quiet"]);
+  type Checkout = { dir: string; branch: string; repo: string; base: string; git: (...args: string[]) => Promise<string> };
+
+  /** Do something on the proposal's branch in the project's directory, and put the directory back afterwards. */
+  async function onBranch<T>(p: Proposal, fn: (c: Checkout) => Promise<T>): Promise<T> {
+    const dir = directoryOf(p);
+    const { repo, base } = await ensureRepo(p, dir);
     const branch = branchOf(p);
-    const remote = await sh(["git", "ls-remote", "--heads", "origin", branch], { cwd: dir });
-    if (remote) await sh(["git", "checkout", "-q", "-b", branch, "--track", `origin/${branch}`], { cwd: dir });
-    else await sh(["git", "checkout", "-q", "-b", branch], { cwd: dir });
-    return { dir, branch };
+    const git = gitIn(dir);
+    const current = () => git("symbolic-ref", "-q", "--short", "HEAD").catch(() => git("rev-parse", "HEAD"));
+    const returnKey = `branch.${branch}.arsenaleReturn`;
+
+    const was = await current();
+    // Already there: the agents were restarted halfway, and what has changed is this proposal's work.
+    if (was !== branch) {
+      if (was.startsWith(PREFIX)) throw new Waiting(`${dir} is on ${was}, the branch of another proposal. Switch it back to your own branch.`);
+      if (await git("status", "--porcelain")) throw new Waiting(`${dir} has uncommitted changes. Commit or stash them.`);
+      await git("fetch", "-q", "origin");
+      if (await git("branch", "--list", branch)) await git("checkout", "-q", branch);
+      else if (await git("ls-remote", "--heads", "origin", branch)) await git("checkout", "-q", "-b", branch, "--track", `origin/${branch}`);
+      else await git("checkout", "-q", "--no-track", "-b", branch, `origin/${base}`);
+      await git("config", returnKey, was);
+    }
+
+    let safe = true;
+    try {
+      return await fn({ dir, branch, repo, base, git });
+    } catch (e) {
+      safe = !(e instanceof Unsafe);
+      throw e;
+    } finally {
+      if (safe && (await current()) === branch) {
+        // Only after a failure is anything left. Keep it on the branch rather than in the person's way.
+        if (await git("status", "--porcelain")) await commit(git, `Unfinished: ${p.title}`, "--no-verify");
+        await git("checkout", "-q", await git("config", returnKey).catch(() => base));
+      }
+    }
   }
 
-  /** Let Claude Code make the change. Returns its closing summary. */
-  async function claude(dir: string, prompt: string) {
-    const args = [
-      "claude",
-      "-p",
-      "--output-format",
-      "json",
-      "--permission-mode",
-      "acceptEdits",
-      "--allowedTools",
-      "Bash",
-      "Read",
-      "Edit",
-      "Write",
-      "Glob",
-      "Grep",
-      "--disallowedTools",
-      "Bash(git push:*)",
-      "Bash(git commit:*)",
-      "Bash(gh:*)",
-      ...(opts.model ? ["--model", opts.model] : []),
-    ];
-    const out = await sh(args, { cwd: dir, input: prompt, timeoutMs: 45 * 60_000 });
-    let result: { is_error?: boolean; result?: string; subtype?: string };
-    try {
-      result = JSON.parse(out);
-    } catch {
-      throw new Error(`unexpected output from Claude Code: ${out.slice(0, 500)}`);
-    }
-    if (result.is_error || result.subtype !== "success") throw new Error(`Claude Code did not finish: ${result.subtype ?? "error"} ${result.result ?? ""}`.trim());
-    return (result.result ?? "").trim();
+  const commit = async (git: Checkout["git"], message: string, ...flags: string[]) => {
+    await git("add", "-A");
+    await git("-c", "user.name=Arsenale Builder", "-c", "user.email=builder@arsenale.invalid", "commit", "-q", ...flags, "-m", message);
+  };
+
+  /** Git repositories inside the directory. Git runs commands that their configuration names, even from outside them. */
+  const nested = async (dir: string) => sh(["find", dir, "-mindepth", "2", "-name", ".git", "-printf", "%p %y %T@\\n"]);
+
+  /** Let Claude Code make the change in a tab. Returns its closing summary. */
+  async function claude(p: Proposal, revision: number, dir: string, prompt: string, tell: Tell) {
+    const before = await nested(dir);
+    const check = async () => {
+      if ((await nested(dir)) !== before) throw new Unsafe(`Claude Code added or changed a git repository inside ${dir}. The directory was left as it is, on the branch ${branchOf(p)}: look for the .git in a subdirectory and remove it`);
+    };
+    const summary = await opts.terminal.run({
+      id: `${p.id}-r${revision}`,
+      label: `Builder: ${p.title.slice(0, 60)}${revision > 1 ? ` (revision ${revision})` : ""}`,
+      cwd: dir,
+      prompt,
+      allow: ["Bash", `Edit(/${dir}/**)`, "WebSearch", "WebFetch"],
+      deny: [...DENY, `Edit(/${dir}/.git/**)`, `Edit(/${dir}/.claude/**)`],
+      model: opts.model,
+      onAttention: tell,
+    }).catch(async (e) => {
+      await check();
+      throw e;
+    });
+    await check();
+    return summary;
   }
 
   /** Commit everything and push. Returns the lines changed. */
-  async function commitAndPush(dir: string, branch: string, message: string) {
-    await sh(["git", "add", "-A"], { cwd: dir });
-    const staged = await sh(["git", "diff", "--cached", "--shortstat"], { cwd: dir });
-    if (!staged) throw new Error("Claude Code finished without changing any files");
-    await sh(["git", "-c", "user.name=Arsenale Builder", "-c", "user.email=builder@arsenale.invalid", "commit", "-q", "-m", message], { cwd: dir });
-    await sh(["git", "push", "-q", "-u", "origin", branch], { cwd: dir });
-    const nums = [...staged.matchAll(/(\d+) (insertion|deletion)/g)].reduce((n, m) => n + Number(m[1]), 0);
-    return { stat: staged, lines: nums };
+  async function commitAndPush({ git, branch, base }: Checkout, message: string) {
+    if ((await git("symbolic-ref", "-q", "--short", "HEAD").catch(() => "")) !== branch) throw new Error(`the directory was switched away from ${branch} while Claude Code was working`);
+    if (await git("status", "--porcelain")) await commit(git, message);
+    const pushed = (await git("ls-remote", "--heads", "origin", branch)) ? `origin/${branch}` : `origin/${base}`;
+    const stat = await git("diff", "--shortstat", `${pushed}..HEAD`);
+    if (!stat) throw new Error("Claude Code finished without changing any files");
+    await git("push", "-q", "-u", "origin", branch);
+    const lines = [...stat.matchAll(/(\d+) (insertion|deletion)/g)].reduce((n, m) => n + Number(m[1]), 0);
+    return { stat, lines };
   }
 
   const riskOf = (lines: number) => (lines <= 60 ? "low" : lines <= 400 ? "medium" : "high");
 
+  const artifact = (p: Proposal, c: Checkout, url: string, summary: string, { stat, lines }: { stat: string; lines: number }): ArtifactInput => ({
+    kind: "change",
+    title: p.title,
+    summary: summary.slice(0, 5000),
+    content: { format: "link", url, mediaType: "application/vnd.github.pull-request" },
+    risk: riskOf(lines),
+    recommendation: mergeOnApproval ? "Approving merges this pull request." : "Approving marks it ready; merge it on GitHub.",
+    metadata: { repo: c.repo, branch: c.branch, diff: stat },
+  });
+
   const task = (p: Proposal) =>
-    `You are working in a clone of a GitHub repository, on a branch for this request:
+    `You are working in a project's directory, on a git branch made for this request:
 
 # ${p.title}
 
@@ -130,40 +180,29 @@ ${p.body.trim() || "(No further details were given.)"}
 
 Make the change. Follow the conventions already in the repository. Run its tests, linters or build if it has them, and fix what you break. ${p.kind === "new_project" ? "This is a new project: set it up with a README that explains what it is and how to run it." : ""}
 
-Do not commit, push or open a pull request: that happens after you finish.
+Do not commit, push, switch branches or open a pull request: that happens after you finish. Nobody may be watching, so decide for yourself rather than asking.
 
 When you are done, reply with a short summary for the reviewer, in markdown: what you changed and why, how you checked it, and anything they should look at closely.`;
 
   return {
     id: "builder",
     name: "Builder",
-    description: "Turns improvements and new projects into GitHub pull requests (Claude Code in a clone of the repository).",
+    description: "Turns improvements and new projects into GitHub pull requests (Claude Code in the project's directory, in a Rex tab).",
     handles: ["improvement", "new_project"],
 
-    async work(p) {
-      const repo = repoOf(p);
-      await ensureRepo(p, repo);
-      const { dir, branch } = await checkout(p, repo);
-      const summary = await claude(dir, task(p));
-      const { stat, lines } = await commitAndPush(dir, branch, `${p.title}\n\nArsenale proposal ${p.id}`);
-      const base = await sh(["gh", "repo", "view", repo, "--json", "defaultBranchRef", "-q", ".defaultBranchRef.name"]);
-      const body = `${summary}\n\n---\n\nOpened by the Arsenale builder for proposal \`${p.id}\`. Approve or request changes in Arsenale Workspace: an approval there merges this pull request.`;
-      const url = await sh(["gh", "pr", "create", "--repo", repo, "--head", branch, "--base", base, "--title", p.title.slice(0, 250), "--body-file", "-"], { cwd: dir, input: body });
-      return {
-        kind: "change",
-        title: p.title,
-        summary: summary.slice(0, 5000),
-        content: { format: "link", url: url.split("\n").pop()!, mediaType: "application/vnd.github.pull-request" },
-        risk: riskOf(lines),
-        recommendation: mergeOnApproval ? "Approving merges this pull request." : "Approving marks it ready; merge it on GitHub.",
-        metadata: { repo, branch, diff: stat },
-      } satisfies ArtifactInput;
-    },
+    work: (p, tell) =>
+      onBranch(p, async (c) => {
+        const summary = await claude(p, 1, c.dir, task(p), tell);
+        const change = await commitAndPush(c, `${p.title}\n\nArsenale proposal ${p.id}`);
+        const body = `${summary}\n\n---\n\nOpened by the Arsenale builder for proposal \`${p.id}\`. Approve or request changes in Arsenale Workspace${mergeOnApproval ? ": an approval there merges this pull request" : ""}.`;
+        const url = await sh(["gh", "pr", "create", "--repo", c.repo, "--head", c.branch, "--base", c.base, "--title", p.title.slice(0, 250), "--body-file", "-"], { cwd: c.dir, input: body });
+        return artifact(p, c, url.split("\n").pop()!, summary, change);
+      }),
 
-    async revise(p: Proposal, rejected: Artifact, feedback: string[]) {
-      const repo = repoOf(p);
-      const { dir, branch } = await checkout(p, repo);
-      const prompt = `${task(p)}
+    revise: (p: Proposal, rejected: Artifact, feedback: string[], tell) =>
+      onBranch(p, async (c) => {
+        const revision = rejected.revision + 1;
+        const prompt = `${task(p)}
 
 ---
 
@@ -172,31 +211,34 @@ You already made a first version of this change on this branch, and the reviewer
 ${feedback.map((f) => `- ${f}`).join("\n") || "- (no comment given)"}
 
 Address every point. Reply with a summary of what you changed in response.`;
-      const summary = await claude(dir, prompt);
-      const { stat, lines } = await commitAndPush(dir, branch, `Address review: ${p.title}\n\nArsenale proposal ${p.id}, revision ${rejected.revision + 1}`);
-      const url = rejected.content.format === "link" ? rejected.content.url : await sh(["gh", "pr", "view", branch, "--repo", repo, "--json", "url", "-q", ".url"]);
-      await sh(["gh", "pr", "comment", url, "--body-file", "-"], { input: `**Revision ${rejected.revision + 1}**\n\n${summary}` });
-      return {
-        kind: "change",
-        title: p.title,
-        summary: summary.slice(0, 5000),
-        content: { format: "link", url, mediaType: "application/vnd.github.pull-request" },
-        risk: riskOf(lines),
-        recommendation: mergeOnApproval ? "Approving merges this pull request." : "Approving marks it ready; merge it on GitHub.",
-        metadata: { repo, branch, diff: stat },
-      } satisfies ArtifactInput;
-    },
+        const summary = await claude(p, revision, c.dir, prompt, tell);
+        const change = await commitAndPush(c, `Address review: ${p.title}\n\nArsenale proposal ${p.id}, revision ${revision}`);
+        const url = rejected.content.format === "link" ? rejected.content.url : await sh(["gh", "pr", "view", c.branch, "--repo", c.repo, "--json", "url", "-q", ".url"]);
+        await sh(["gh", "pr", "comment", url, "--body-file", "-"], { input: `**Revision ${revision}**\n\n${summary}` });
+        return artifact(p, c, url, summary, change);
+      }),
 
     async finish(p, approved) {
       if (approved.content.format !== "link") return undefined;
       const url = approved.content.url;
+      opts.terminal.forget(`${p.id}-`);
       if (!mergeOnApproval) return `Approved: ${url}`;
-      const state = await sh(["gh", "pr", "view", url, "--json", "state", "-q", ".state"]);
-      if (state === "OPEN") await sh(["gh", "pr", "merge", url, "--squash", "--delete-branch"]);
-      else if (state !== "MERGED") throw new Error(`the pull request is ${state.toLowerCase()}, so it can't be merged: ${url}`);
-      const dir = join(root, p.id);
-      if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+      const pr = JSON.parse(await sh(["gh", "pr", "view", url, "--json", "state,baseRefName"])) as { state: string; baseRefName: string };
+      // From outside any repository, so that gh only touches GitHub.
+      if (pr.state === "OPEN") await sh(["gh", "pr", "merge", url, "--squash", "--delete-branch"], { cwd: homedir() });
+      else if (pr.state !== "MERGED") throw new Error(`the pull request is ${pr.state.toLowerCase()}, so it can't be merged: ${url}`);
+      await tidy(p, pr.baseRefName).catch(() => {}); // it is merged; this is a courtesy
       return `Merged ${url}`;
     },
   };
+
+  /** After a merge: drop the local branch, and bring the base branch up to date if it's checked out and clean. */
+  async function tidy(p: Proposal, base: string) {
+    const dir = directoryOf(p);
+    const git = gitIn(dir);
+    const current = await git("symbolic-ref", "-q", "--short", "HEAD").catch(() => "");
+    if (current === branchOf(p)) return;
+    await git("branch", "-D", branchOf(p)).catch(() => {});
+    if (current === base && !(await git("status", "--porcelain"))) await git("pull", "-q", "--ff-only", "origin", base);
+  }
 }

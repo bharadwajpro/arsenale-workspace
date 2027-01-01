@@ -6,6 +6,7 @@ import type { Artifact, Event, Person, Proposal, QueueItem, Review } from "@arse
 import { api, reloadAuth, useAuth, useData, useLive } from "./api";
 import { DelegatesPage } from "./delegates";
 import { EditPerson, NewPerson, PeoplePage } from "./people";
+import { ProjectsPage, type Project } from "./projects";
 import { SettingsPage } from "./settings";
 import { JoinPage, SetupPage, SignInPage } from "./sign-in";
 import { ago, Badge, Chip, Empty, fullDate, go, kindLabel, Loading, Tabs, useAction, useNames, useRoute, type Names, type Workspace } from "./ui";
@@ -116,6 +117,7 @@ function Shell({ route, signedIn }: { route: string; signedIn: Person }) {
     ["/", "Waiting on you", waiting],
     ["/proposals", "Proposals"],
     ["/artifacts", "Artifacts"],
+    ["/projects", "Projects"],
     ["/delegates", "Your delegates"],
     ["/people", "People"],
     ["/settings", "Settings"],
@@ -131,6 +133,7 @@ function Shell({ route, signedIn }: { route: string; signedIn: Person }) {
   else if (route === "/artifacts") page = <ArtifactsPage names={names} />;
   else if ((m = /^\/artifacts\/([^/]+)$/.exec(route))) page = <ArtifactPage id={m[1]!} names={names} me={me} />;
   else if (route === "/delegates") page = <DelegatesPage hasModel={ws.data.models.length > 0} />;
+  else if (route === "/projects") page = <ProjectsPage />;
   else if (route === "/people") page = <PeoplePage names={names} me={me} />;
   else if (route === "/people/new") page = <NewPerson personas={ws.data.personas} />;
   else if ((m = /^\/people\/([^/]+)$/.exec(route))) page = <EditPerson key={m[1]} id={m[1]!} personas={ws.data.personas} />;
@@ -319,9 +322,10 @@ function NewProposal() {
   const [kind, setKind] = useState("research");
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
-  const [repo, setRepo] = useState("");
+  const [project, setProject] = useState("");
+  const projects = useData<Project[]>("/api/projects");
   const { busy, error, run } = useAction();
-  const needsRepo = kind !== "research";
+  const needsProject = kind !== "research";
 
   const submit = async (open: boolean) => {
     let id = "";
@@ -330,7 +334,7 @@ function NewProposal() {
         kind,
         title: title.trim(),
         body,
-        systems: repo.trim() ? [repo.trim()] : [],
+        systems: project ? [project] : [],
         submit: open,
       });
       id = p.id;
@@ -372,10 +376,17 @@ function NewProposal() {
           <textarea rows={8} value={body} onChange={(e) => setBody(e.target.value)} placeholder="Context, constraints, what a good result looks like." />
         </label>
         <label>
-          GitHub repository {needsRepo ? "" : <span className="muted small">optional</span>}
-          <input value={repo} onChange={(e) => setRepo(e.target.value)} placeholder="owner/name" pattern="[\w.-]+/[\w.-]+" required={needsRepo} />
+          <span>Project {!needsProject && <span className="muted small">optional</span>}</span>
+          <select value={project} onChange={(e) => setProject(e.target.value)} required={needsProject}>
+            <option value="">{needsProject ? "Choose a project" : "Not about a project"}</option>
+            {projects.data?.map((p) => (
+              <option key={p.name} value={p.name}>
+                {p.name}
+              </option>
+            ))}
+          </select>
           <span className="muted small">
-            {kind === "new_project" ? "Where the new project should live. The agent creates it if it doesn't exist yet and it's allowed to." : "The codebase this is about."}
+            The agent works in its directory. <a href="#/projects">{projects.data?.length ? "Manage projects" : "Add a project first"}</a>
           </span>
         </label>
         {error && <div className="error">{error}</div>}
@@ -383,7 +394,7 @@ function NewProposal() {
           <button type="button" className="btn" disabled={busy || !title.trim()} onClick={() => submit(false)}>
             Save draft
           </button>
-          <button type="submit" className="btn btn-primary" disabled={busy || !title.trim()}>
+          <button type="submit" className="btn btn-primary" disabled={busy || !title.trim() || (needsProject && !project)}>
             Propose
           </button>
         </div>
@@ -477,7 +488,7 @@ function ProposalPage({ id, names, me }: { id: string; names: Names; me: Person 
               <dd>{p.claimedBy ? (names.agents.get(p.claimedBy) ?? p.claimedBy) : <span className="muted">Not picked up yet</span>}</dd>
               {p.systems.length > 0 && (
                 <>
-                  <dt>Repository</dt>
+                  <dt>Project</dt>
                   <dd>
                     {p.systems.map((s) => (
                       <div key={s}>

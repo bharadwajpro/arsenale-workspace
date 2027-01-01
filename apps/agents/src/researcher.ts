@@ -1,121 +1,91 @@
 /**
- * The researcher: answers `research` proposals with a written report, using Claude on the
- * Anthropic API with web search and web fetch.
+ * The researcher: answers `research` proposals with a written report, using Claude Code in a Rex tab
+ * with web search and web fetch. When the proposal names a project it works in that project's
+ * directory and can read the code there, but it can't change anything or run commands.
  */
-import Anthropic from "@anthropic-ai/sdk";
+import { existsSync, mkdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { Artifact, Proposal } from "@arsenale/spec";
 import type { ArtifactInput } from "./arsenale";
-import type { Worker } from "./runner";
+import { projectOf, readProjects, type Project } from "./projects";
+import type { Tell, Worker } from "./runner";
+import type { Terminal } from "./terminal";
 
-const SYSTEM = `You are a research agent in a software team's workspace. People send you questions as proposals; you answer each with a report a busy person can act on.
+const TASK = `You are a research agent in a software team's workspace. People send you questions as proposals; you answer each with a report a busy person can act on.
 
-Research the question properly: search the web, read primary sources (official docs, specs, source code, papers) and check claims against more than one source when it matters. Say plainly when something is uncertain or contested.
+Research the question properly: search the web, read primary sources (official docs, specs, source code, papers) and check claims against more than one source when it matters. Say plainly when something is uncertain or contested. Nobody may be watching, so decide for yourself rather than asking.
 
-Write the report in markdown:
+Your last message is the report, in markdown, complete in that one message:
 - First line: a level-1 heading with a specific title for the report.
 - Second paragraph: one to three sentences beginning "Summary:" that answer the question directly.
 - Then the findings, organized under level-2 headings, as long as the question needs and no longer.
 - End with "## Recommendation" when the question calls for a decision.
-Cite sources inline as markdown links. Write only the report: no preamble, no notes about your process.`;
+Cite sources inline as markdown links. That message holds only the report: no preamble, no notes about your process.`;
 
-type Source = { url: string; title: string };
+export type ResearcherOptions = {
+  terminal: Terminal;
+  projects?: () => Project[];
+  /** Model for Claude Code; unset uses Claude Code's default. */
+  model?: string;
+  /** Where it works when a question isn't about a project. */
+  workdir?: string;
+};
 
-export function researcher(opts: { model?: string } = {}): Worker {
-  const client = new Anthropic();
-  const model = opts.model ?? "claude-opus-5-5";
+export function researcher(opts: ResearcherOptions): Worker {
+  const projects = opts.projects ?? readProjects;
 
-  async function run(prompt: string): Promise<{ text: string; sources: Source[] }> {
-    const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: "user", content: prompt }];
-    const texts: string[] = [];
-    const sources = new Map<string, Source>();
-    let container: string | undefined;
-
-    // A server-tool turn can pause; send it back unchanged and the server resumes it.
-    for (let resumes = 0; ; resumes++) {
-      const res = await client.beta.messages
-        .stream({
-          model,
-          max_tokens: 64000,
-          system: SYSTEM,
-          messages,
-          tools: [
-            { type: "web_search_20260318", name: "web_search", max_uses: 12 },
-            { type: "web_fetch_20260318", name: "web_fetch", max_uses: 12 },
-          ],
-          thinking: { type: "adaptive" },
-          output_config: { effort: "high" },
-          ...(container ? { container } : {}),
-          // If a safety classifier declines, the API re-runs the request on a fallback model.
-          betas: ["server-side-fallback-2026-07-01"],
-          fallbacks: "default",
-        })
-        .finalMessage();
-      if (res.container?.id) container = res.container.id;
-
-      for (const block of res.content) {
-        if (block.type !== "text") continue;
-        texts.push(block.text);
-        for (const c of block.citations ?? []) {
-          if ("url" in c && typeof c.url === "string") sources.set(c.url, { url: c.url, title: ("title" in c && typeof c.title === "string" && c.title) || c.url });
-        }
-      }
-
-      if (res.stop_reason === "pause_turn") {
-        if (resumes >= 8) throw new Error("the research turn was still paused after 8 resumes");
-        messages.push({ role: "assistant", content: res.content });
-        continue;
-      }
-      if (res.stop_reason === "refusal") throw new Error(`the model declined: ${res.stop_details?.explanation ?? "refusal"}`);
-      if (res.stop_reason === "max_tokens") throw new Error("the report was cut off (max_tokens)");
-      break;
-    }
-    const text = texts.join("").trim();
-    if (!text) throw new Error("the model returned no report");
-    return { text, sources: [...sources.values()] };
-  }
-
-  /** Split the report into the artifact's title, summary and body. */
-  function toArtifact(p: Proposal, report: { text: string; sources: Source[] }): ArtifactInput {
-    let body = report.text;
-    let title = p.title;
-    const h1 = /^#\s+(.+)\n+/.exec(body);
-    if (h1) {
-      title = h1[1]!.trim();
-      body = body.slice(h1[0].length);
-    }
-    let summary: string | undefined;
-    const sum = /^\**Summary:?\**:?\s*(.+?)\n\n/s.exec(body);
-    if (sum) {
-      summary = sum[1]!.trim();
-      body = body.slice(sum[0].length);
-    }
-    const linked = new Set([...body.matchAll(/\]\((https?:[^)\s]+)\)/g)].map((m) => m[1]));
-    const extra = report.sources.filter((s) => !linked.has(s.url));
-    if (extra.length) body += `\n\n## Sources\n\n${extra.map((s) => `- [${s.title.replace(/[[\]]/g, "")}](${s.url})`).join("\n")}\n`;
-    return {
-      kind: "report",
-      title: title.slice(0, 300),
-      summary: summary?.slice(0, 5000),
-      content: { format: "markdown", body },
-      risk: "low",
-      metadata: { model, sources: report.sources.length },
-    };
-  }
+  const run = (p: Proposal, revision: number, prompt: string, tell: Tell) => {
+    const project = projectOf(p, projects());
+    if (project && !existsSync(project.directory)) throw new Error(`the directory of ${project.name} doesn't exist on this machine: ${project.directory}`);
+    const cwd = project?.directory ?? opts.workdir ?? join(homedir(), ".arsenale", "agents", "researcher");
+    if (!project) mkdirSync(cwd, { recursive: true });
+    return opts.terminal.run({
+      id: `${p.id}-r${revision}`,
+      label: `Researcher: ${p.title.slice(0, 60)}${revision > 1 ? ` (revision ${revision})` : ""}`,
+      cwd,
+      prompt: `${TASK}\n\n${project ? `The question is about the project in the current directory, which you can read.\n\n` : ""}${prompt}`,
+      allow: ["WebSearch", "WebFetch"],
+      deny: ["Bash", "Edit", "Write", "NotebookEdit"],
+      model: opts.model,
+      onAttention: tell,
+    });
+  };
 
   const ask = (p: Proposal) => `# ${p.title}\n\n${p.body.trim() || "(No further details were given.)"}${p.systems.length ? `\n\nThis concerns: ${p.systems.join(", ")}` : ""}`;
 
   return {
     id: "researcher",
     name: "Researcher",
-    description: "Answers research proposals with a sourced report (Claude on the Anthropic API, with web search).",
+    description: "Answers research proposals with a sourced report (Claude Code with web search, in a Rex tab).",
     handles: ["research"],
-    async work(p) {
-      return toArtifact(p, await run(ask(p)));
-    },
-    async revise(p: Proposal, rejected: Artifact, feedback: string[]) {
+    work: async (p, tell) => toArtifact(p, await run(p, 1, ask(p), tell)),
+    async revise(p: Proposal, rejected: Artifact, feedback: string[], tell) {
       const previous = rejected.content.format === "markdown" || rejected.content.format === "text" ? rejected.content.body : "";
       const prompt = `${ask(p)}\n\n---\n\nYou already wrote a report on this, and the reviewer asked for changes.\n\nYour previous report:\n\n<previous_report>\n# ${rejected.title}\n\n${rejected.summary ? `Summary: ${rejected.summary}\n\n` : ""}${previous}\n</previous_report>\n\nWhat the reviewer asked for:\n\n${feedback.map((f) => `- ${f}`).join("\n") || "- (no comment given)"}\n\nWrite the complete revised report, in the same format.`;
-      return toArtifact(p, await run(prompt));
+      return toArtifact(p, await run(p, rejected.revision + 1, prompt, tell));
+    },
+    finish: async (p) => {
+      opts.terminal.forget(`${p.id}-`);
+      return undefined;
     },
   };
+}
+
+/** Split the report into the artifact's title, summary and body. */
+export function toArtifact(p: Proposal, report: string): ArtifactInput {
+  let body = report;
+  let title = p.title;
+  const h1 = /^#\s+(.+)\n+/.exec(body);
+  if (h1) {
+    title = h1[1]!.trim();
+    body = body.slice(h1[0].length);
+  }
+  let summary: string | undefined;
+  const sum = /^\**Summary:?\**:?\s*(.+?)\n\n/s.exec(body);
+  if (sum) {
+    summary = sum[1]!.trim();
+    body = body.slice(sum[0].length);
+  }
+  return { kind: "report", title: title.slice(0, 300), summary: summary?.slice(0, 5000), content: { format: "markdown", body }, risk: "low" };
 }

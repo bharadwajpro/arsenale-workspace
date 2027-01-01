@@ -3,7 +3,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { createMcpServer, DEFAULTS_DIR, Engine, seedDefaults, SqliteStorage } from "@arsenale/server";
 import type { Proposal } from "@arsenale/spec";
 import { Arsenale } from "../src/arsenale";
-import { startWorker, type Worker } from "../src/runner";
+import { startWorker, Waiting, type Worker } from "../src/runner";
 
 let engine: Engine;
 let server: ReturnType<typeof Bun.serve>;
@@ -104,4 +104,37 @@ test("a failure is reported as a note and not retried", async () => {
   expect(note.summary).toContain("no repository given");
   await Bun.sleep(200);
   expect(attempts).toBe(1);
+});
+
+test("work that has to wait says so once, lets other work through, and starts by itself", async () => {
+  const cy = await engine.createPerson({ type: "system" }, { name: "Cy", roles: [{ personaId: "product-manager" }] });
+  let blocked = true;
+  const waiter: Worker = {
+    id: "waiter",
+    name: "Waiter",
+    description: "test",
+    handles: ["waits"],
+    work: async (p) => {
+      if (blocked && p.title === "Blocked") throw new Waiting("uncommitted changes");
+      return { kind: "report", title: p.title, content: { format: "markdown", body: "ok" }, risk: "low" };
+    },
+    revise: async () => {
+      throw new Error("unreachable");
+    },
+  };
+  const arsenale = new Arsenale(`${server.url}mcp`);
+  await arsenale.ensureAgent({ id: waiter.id, name: waiter.name, description: waiter.description, handles: waiter.handles });
+  timers.push(startWorker(waiter, arsenale.forAgent(waiter.id), 30));
+  const actor = { type: "person", id: cy.id } as const;
+  const p = await engine.createProposal(actor, { kind: "waits", title: "Blocked" });
+  const artifacts = (proposalId: string) => engine.listArtifacts({ proposalId });
+  const note = await until("waiting note", async () => (await artifacts(p.id))[0]);
+  expect(note).toMatchObject({ kind: "note", title: "Waiter is waiting for you", summary: "uncommitted changes" });
+
+  const other = await engine.createProposal(actor, { kind: "waits", title: "Free" });
+  await until("the other work", async () => (await artifacts(other.id))[0]);
+  expect((await artifacts(p.id)).length).toBe(1);
+
+  blocked = false;
+  await until("the work itself", async () => (await artifacts(p.id)).find((a) => a.kind === "report"));
 });
